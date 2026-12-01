@@ -2,7 +2,7 @@ name: Review gate
 description: Pass when Copilot has reviewed the pull request and every review comment has a reply
 inputs:
   token:
-    description: Token with pull-requests read access
+    description: Token with contents and pull-requests read access
     required: false
     default: ${{ github.token }}
   wait-seconds:

@@ -15,7 +15,7 @@ With WAIT_SECONDS above zero, it first polls every POLL_SECONDS (default 30)
 until Copilot has reviewed the head commit or WAIT_SECONDS have passed, then
 checks as above.
 
-Environment: GH_TOKEN (pull-requests: read), GITHUB_REPOSITORY (owner/name),
+Environment: GH_TOKEN (contents: read, pull-requests: read), GITHUB_REPOSITORY (owner/name),
 PR_NUMBER, and optionally WAIT_SECONDS, POLL_SECONDS, GITHUB_GRAPHQL_URL and
 GITHUB_STEP_SUMMARY.
 
@@ -171,7 +171,7 @@ def main() -> int:
             pr, reviews = fetch_all(url, token, REVIEWS_QUERY, "reviews", variables)
             if copilot_reviewed_head(pr.get("headRefOid", ""), reviews) or time.monotonic() >= deadline:
                 break
-            print(f"Waiting for Copilot to review {pr.get('headRefOid', '')[:7]}")
+            print(f"Waiting for Copilot to review {pr.get('headRefOid', '')[:7]}", flush=True)
             time.sleep(min(int(poll), max(1, deadline - time.monotonic())))
         _, threads = fetch_all(url, token, THREADS_QUERY, "reviewThreads", variables)
     except (urllib.error.URLError, RuntimeError, KeyError, TypeError) as exc:
