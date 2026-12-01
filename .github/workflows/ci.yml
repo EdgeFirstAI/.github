@@ -149,6 +149,9 @@ jobs:
       - name: composite output declarations
         run: python3 .github/scripts/check_action_outputs.py --self-test
 
+      - name: review gate
+        run: python3 .github/scripts/check_review_gate.py --self-test
+
   ci-gate:
     if: always()
     needs: [changes, lint]

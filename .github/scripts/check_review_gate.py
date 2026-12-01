@@ -4,7 +4,8 @@
 Passes when both hold:
 
 - Copilot has submitted a review, or an organisation member or collaborator
-  other than the author has approved.
+  other than the author currently approves: their latest approval, change
+  request or dismissal is an approval.
 - Every review thread started by Copilot or by a reviewer has a reply from a
   user other than the one who started it. Threads the author starts are exempt.
 
@@ -20,6 +21,8 @@ PR_NUMBER, and optionally WAIT_SECONDS, POLL_SECONDS, GITHUB_GRAPHQL_URL and
 GITHUB_STEP_SUMMARY.
 
 Exit status: 0 pass, 1 fail, 2 bad environment or API error.
+
+  check_review_gate.py --self-test   run the fixture-backed test suite
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ import urllib.request
 
 COPILOT_LOGINS = frozenset({"copilot-pull-request-reviewer", "copilot-pull-request-reviewer[bot]"})
 APPROVER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+OPINION_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
 
 REVIEWS_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -85,6 +89,23 @@ def copilot_reviewed_head(head: str, reviews: list[dict]) -> bool:
     return any(is_copilot(r.get("author")) and (r.get("commit") or {}).get("oid") == head for r in reviews)
 
 
+def current_approval(pr_author: str, reviews: list[dict]) -> bool:
+    """Return whether a member or collaborator other than the author currently approves.
+
+    `reviews` must be in submission order, as GraphQL returns them.
+    """
+    latest: dict[str, dict] = {}
+    for review in reviews:
+        if review.get("state") in OPINION_STATES and is_user(review.get("author")):
+            latest[login(review.get("author"))] = review
+    return any(
+        review["state"] == "APPROVED"
+        and review.get("authorAssociation") in APPROVER_ASSOCIATIONS
+        and reviewer != pr_author
+        for reviewer, review in latest.items()
+    )
+
+
 def evaluate(pr_author: str, reviews: list[dict], threads: list[dict]) -> tuple[bool, list[str]]:
     """Return (passed, problems) for a pull request's reviews and review threads.
 
@@ -94,14 +115,7 @@ def evaluate(pr_author: str, reviews: list[dict], threads: list[dict]) -> tuple[
     problems: list[str] = []
 
     copilot_reviewed = any(is_copilot(r.get("author")) for r in reviews)
-    approved = any(
-        r.get("state") == "APPROVED"
-        and r.get("authorAssociation") in APPROVER_ASSOCIATIONS
-        and is_user(r.get("author"))
-        and login(r.get("author")) != pr_author
-        for r in reviews
-    )
-    if not (copilot_reviewed or approved):
+    if not (copilot_reviewed or current_approval(pr_author, reviews)):
         problems.append("Copilot has not reviewed this pull request yet, and no member or collaborator has approved it.")
 
     for thread in threads:
@@ -198,5 +212,76 @@ def main() -> int:
     return 0 if passed else 1
 
 
+def _self_test() -> int:
+    failures: list[str] = []
+
+    def check(label: str, got: object, want: object) -> None:
+        if got != want:
+            failures.append(f"{label}: got {got!r}, want {want!r}")
+
+    cop = {"__typename": "Bot", "login": "copilot-pull-request-reviewer"}
+    alice = {"__typename": "User", "login": "alice"}
+    bob = {"__typename": "User", "login": "bob"}
+    carol = {"__typename": "User", "login": "carol"}
+    bot = {"__typename": "Bot", "login": "dependabot"}
+    copilot_review = [{"state": "COMMENTED", "author": cop}]
+
+    def review(author: dict | None, state: str, association: str = "MEMBER") -> dict:
+        return {"state": state, "authorAssociation": association, "author": author}
+
+    def thread(*authors: dict | None) -> dict:
+        return {"path": "a.py", "comments": {"nodes": [{"author": a, "url": "u"} for a in authors]}}
+
+    def passes(reviews: list[dict], threads: list[dict]) -> bool:
+        return evaluate("alice", reviews, threads)[0]
+
+    check("no review", passes([], []), False)
+    check("copilot review, no threads", passes(copilot_review, []), True)
+    check("copilot thread unanswered", passes(copilot_review, [thread(cop)]), False)
+    check("copilot thread answered by a bot", passes(copilot_review, [thread(cop, bot)]), False)
+    check("copilot thread answered by the author", passes(copilot_review, [thread(cop, alice)]), True)
+    check("reviewer thread unanswered", passes(copilot_review, [thread(bob)]), False)
+    check("reviewer thread with only the reviewer's follow-up", passes(copilot_review, [thread(bob, bob)]), False)
+    check("reviewer thread answered by the author", passes(copilot_review, [thread(bob, alice)]), True)
+    check("reviewer thread answered by someone else", passes(copilot_review, [thread(bob, carol)]), True)
+    check("author's own thread exempt", passes(copilot_review, [thread(alice)]), True)
+    check("reply from a deleted account", passes(copilot_review, [thread(cop, None)]), False)
+    check("thread opened by a deleted account", passes(copilot_review, [thread(None)]), False)
+    check("self-approval without copilot", passes([review(alice, "APPROVED")], []), False)
+    check("member approval without copilot", passes([review(bob, "APPROVED")], []), True)
+    check("outsider approval without copilot", passes([review(bob, "APPROVED", "NONE")], []), False)
+    check("approval does not excuse an unanswered thread", passes([review(bob, "APPROVED")], [thread(cop)]), False)
+    check(
+        "approval superseded by a change request",
+        passes([review(bob, "APPROVED"), review(bob, "CHANGES_REQUESTED")], []),
+        False,
+    )
+    check(
+        "change request superseded by an approval",
+        passes([review(bob, "CHANGES_REQUESTED"), review(bob, "APPROVED")], []),
+        True,
+    )
+    check("approval kept after a comment", passes([review(bob, "APPROVED"), review(bob, "COMMENTED")], []), True)
+    check("dismissed approval", passes([review(bob, "DISMISSED")], []), False)
+    check(
+        "another reviewer's change request leaves an approval standing",
+        passes([review(bob, "APPROVED"), review(carol, "CHANGES_REQUESTED")], []),
+        True,
+    )
+
+    head = [{"author": cop, "commit": {"oid": "abc"}}]
+    check("copilot reviewed the head", copilot_reviewed_head("abc", head), True)
+    check("copilot reviewed an older commit", copilot_reviewed_head("def", head), False)
+    check("a user reviewed the head", copilot_reviewed_head("abc", [{"author": bob, "commit": {"oid": "abc"}}]), False)
+    check("review without a commit", copilot_reviewed_head("abc", [{"author": cop, "commit": None}]), False)
+
+    for failure in failures:
+        print(f"  {failure}", file=sys.stderr)
+    print(f"check_review_gate self-test: {len(failures)} failure(s)", file=sys.stderr)
+    return 1 if failures else 0
+
+
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        sys.exit(_self_test())
     sys.exit(main())
