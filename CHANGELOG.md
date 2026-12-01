@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Board binaries run at libtest's default thread count.** `board-run` no longer passes `--test-threads=1` to each `binaries` entry. A repository whose tests can't share a process sets the new `binary-args` input (`board-binary-args` in `rust-full.yml`), for example `--test-threads=1`, and states why at the call site.
 
+### Fixed
+
+- **Board coverage is attributed against the run's own binaries only.** `rust-full.yml`'s "Merge board coverage" job restored a cargo cache that held the instrumented binaries an earlier run had downloaded, and `cargo llvm-cov report` attributed against those as well. The report then carried zero-hit lines at the line numbers of the older build, so lines a pull request moved or added, comments included, counted as uncovered new code. The job now clears `target/llvm-cov-target` before it downloads the binaries and no longer saves a cache. A cache saved by an earlier version can still be restored; what it put in that directory is removed before the report is built.
+
 ## [5.1.1] - 2026-11-13
 
 ### Fixed
