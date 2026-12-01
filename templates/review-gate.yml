@@ -30,9 +30,11 @@ jobs:
       (contains(fromJSON('["main", "develop"]'), github.event.pull_request.base.ref) &&
        github.event.pull_request.draft != true)
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       pull-requests: read
     steps:
       - if: github.event_name != 'merge_group'
         uses: EdgeFirstAI/.github/.github/actions/review-gate@0000000000000000000000000000000000000000
+        with:
+          wait-seconds: 600

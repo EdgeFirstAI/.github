@@ -11,8 +11,13 @@ Passes when both hold:
 Thread resolution is not checked here; the ruleset's conversation-resolution
 rule enforces it.
 
+With WAIT_SECONDS above zero, it first polls every POLL_SECONDS (default 30)
+until Copilot has reviewed the head commit or WAIT_SECONDS have passed, then
+checks as above.
+
 Environment: GH_TOKEN (pull-requests: read), GITHUB_REPOSITORY (owner/name),
-PR_NUMBER, and optionally GITHUB_GRAPHQL_URL and GITHUB_STEP_SUMMARY.
+PR_NUMBER, and optionally WAIT_SECONDS, POLL_SECONDS, GITHUB_GRAPHQL_URL and
+GITHUB_STEP_SUMMARY.
 
 Exit status: 0 pass, 1 fail, 2 bad environment or API error.
 """
@@ -22,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -33,9 +39,10 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       author { login }
+      headRefOid
       reviews(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { state authorAssociation author { __typename login } }
+        nodes { state authorAssociation author { __typename login } commit { oid } }
       }
     }
   }
@@ -72,6 +79,10 @@ def is_user(author: dict | None) -> bool:
 
 def login(author: dict | None) -> str:
     return (author or {}).get("login", "")
+
+
+def copilot_reviewed_head(head: str, reviews: list[dict]) -> bool:
+    return any(is_copilot(r.get("author")) and (r.get("commit") or {}).get("oid") == head for r in reviews)
 
 
 def evaluate(pr_author: str, reviews: list[dict], threads: list[dict]) -> tuple[bool, list[str]]:
@@ -148,8 +159,20 @@ def main() -> int:
 
     owner, name = repository.split("/", 1)
     variables = {"owner": owner, "name": name, "number": int(number)}
+    wait = os.environ.get("WAIT_SECONDS", "0")
+    poll = os.environ.get("POLL_SECONDS", "30")
+    if not wait.isdigit() or not poll.isdigit() or int(poll) == 0:
+        print("::error::WAIT_SECONDS and POLL_SECONDS must be whole numbers, POLL_SECONDS above zero")
+        return 2
+
+    deadline = time.monotonic() + int(wait)
     try:
-        pr, reviews = fetch_all(url, token, REVIEWS_QUERY, "reviews", variables)
+        while True:
+            pr, reviews = fetch_all(url, token, REVIEWS_QUERY, "reviews", variables)
+            if copilot_reviewed_head(pr.get("headRefOid", ""), reviews) or time.monotonic() >= deadline:
+                break
+            print(f"Waiting for Copilot to review {pr.get('headRefOid', '')[:7]}")
+            time.sleep(min(int(poll), max(1, deadline - time.monotonic())))
         _, threads = fetch_all(url, token, THREADS_QUERY, "reviewThreads", variables)
     except (urllib.error.URLError, RuntimeError, KeyError, TypeError) as exc:
         print(f"::error::GitHub API request failed: {exc}")
