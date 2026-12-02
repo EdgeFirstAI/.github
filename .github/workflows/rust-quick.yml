@@ -126,6 +126,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Runs before the job's first apt-get.
+      - name: apt mirror
+        uses: $/.github/actions/apt-mirror
+
       # Some org-provisioned larger runner images ship without git-lfs, and an
       # lfs checkout fails before any repo code exists to fix it.
       - name: Ensure git-lfs

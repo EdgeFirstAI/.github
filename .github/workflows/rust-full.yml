@@ -223,6 +223,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Runs before the job's first apt-get.
+      - name: apt mirror
+        uses: $/.github/actions/apt-mirror
+
       # Org-provisioned larger runner images are more minimal than GitHub's
       # standard ones: ubuntu-24.04-arm-xlarge ships without git-lfs, so an
       # lfs checkout fails before any repo code exists to fix it. Install it
@@ -955,6 +959,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Runs before the job's first apt-get.
+      - name: apt mirror
+        uses: $/.github/actions/apt-mirror
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Caller environment
         if: ${{ inputs.env != '' }}

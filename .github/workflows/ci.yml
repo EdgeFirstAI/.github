@@ -152,6 +152,42 @@ jobs:
       - name: review gate
         run: python3 .github/scripts/check_review_gate.py --self-test
 
+      - name: apt mirror lists
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/apt-mirror"
+          mkdir -p "$dir"
+          ec2=http://us-west-2.ec2.archive.ubuntu.com/ubuntu/
+          archive=https://archive.ubuntu.com/ubuntu/
+          security=https://security.ubuntu.com/ubuntu/
+          printf '%s\tpriority:%d\n' "$ec2" 1 "$archive" 2 "$security" 3 > "$dir/ec2.txt"
+          printf '%s\tpriority:%d\n' http://archive.ubuntu.com/ubuntu/ 1 "$ec2" 2 "$archive" 3 "$security" 4 > "$dir/ec2.expected"
+          printf '%s\tpriority:%d\n' http://azure.archive.ubuntu.com/ubuntu/ 1 "$archive" 2 "$security" 3 > "$dir/azure.txt"
+          cp "$dir/azure.txt" "$dir/azure.expected"
+
+      - name: apt mirror, EC2 list
+        uses: $/.github/actions/apt-mirror
+        with:
+          list: ${{ runner.temp }}/apt-mirror/ec2.txt
+
+      - name: apt mirror, Azure list
+        uses: $/.github/actions/apt-mirror
+        with:
+          list: ${{ runner.temp }}/apt-mirror/azure.txt
+
+      - name: apt mirror, no list
+        uses: $/.github/actions/apt-mirror
+        with:
+          list: ${{ runner.temp }}/apt-mirror/absent.txt
+
+      - name: apt mirror results
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/apt-mirror"
+          cmp "$dir/ec2.txt" "$dir/ec2.expected"
+          cmp "$dir/azure.txt" "$dir/azure.expected"
+          [[ ! -e "$dir/absent.txt" ]]
+
   ci-gate:
     if: always()
     needs: [changes, lint]

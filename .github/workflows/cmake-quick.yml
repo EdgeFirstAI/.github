@@ -37,6 +37,10 @@ jobs:
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
+      # Runs before the job's first apt-get.
+      - name: apt mirror
+        uses: $/.github/actions/apt-mirror
+
       - name: Checkout caller
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
