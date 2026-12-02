@@ -26,7 +26,7 @@ The organisation profile README lives in [`profile/`](profile/README.md).
 | `.github/workflows/publish-container.yml` | tag side: promote the release build's recorded image digests, unchanged |
 | `.github/workflows/release-image.yml` | release-branch side for a single-Dockerfile image: build, push the candidate to the app's ECR repository, record its digest |
 | `.github/workflows/studio-app.yml` | on demand: register a published version on one Studio server, by digest, from its `studio-<server>` environment |
-| `.github/actions/` | `setup-rust`, `setup-python-uv`, `codeartifact-login`, `sbom-tools`, `board-run`, `resolve-release-build`, `resolve-lanes`, `verify-workspace-versions`, `maturin-build`, `wheel-data`, `stage-pypi`, `record-image-digests`, `registry-login`, `workflow-lint`, `review-gate` |
+| `.github/actions/` | `setup-rust`, `apt-mirror`, `setup-python-uv`, `codeartifact-login`, `sbom-tools`, `board-run`, `resolve-release-build`, `resolve-lanes`, `verify-workspace-versions`, `maturin-build`, `wheel-data`, `stage-pypi`, `record-image-digests`, `registry-login`, `workflow-lint`, `review-gate` |
 | `.github/scripts/` | license policy, the SHA-pin check, the workspace version check, lane resolution, wheel data staging, the runner-fleet converger, the review-reply check (single copy each) |
 | `.github/rulesets/` | `protect-main` (reviews; org-admin PR bypass), `protect-main-ci` (ci-gate, no bypass), `protect-release-tags`, `protect-review` (`main` and `develop` in `review_gate` repos: every review comment answered and resolved, `review-gate`; no bypass) |
 | `.github/rulesets/runners.json` | declarative runner *group settings* only (visibility, public-repository access) — no runner names; see `runner-groups.md` |

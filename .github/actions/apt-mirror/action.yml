@@ -1,0 +1,40 @@
+name: Prefer archive.ubuntu.com over an EC2 apt mirror
+description: >
+  On a GitHub-hosted Linux runner whose first apt mirror is an EC2 regional
+  mirror, puts archive.ubuntu.com ahead of it. Does nothing on any other
+  runner. Run it before the first `apt-get` of a job.
+
+inputs:
+  list:
+    description: The apt mirror list to edit.
+    default: /etc/apt/apt-mirrors.txt
+
+runs:
+  using: composite
+  steps:
+    - name: apt mirror
+      if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+      shell: bash
+      env:
+        LIST: ${{ inputs.list }}
+      run: |
+        set -euo pipefail
+        if [[ ! -f "$LIST" ]]; then
+          echo "no $LIST; unchanged"
+          exit 0
+        fi
+        first="$(awk 'NR == 1 {print $1}' "$LIST")"
+        if [[ "$first" != *.ec2.archive.ubuntu.com/* ]]; then
+          echo "first mirror is ${first:-absent}; unchanged"
+          exit 0
+        fi
+        new="$(
+          printf 'http://archive.ubuntu.com/ubuntu/\tpriority:1\n'
+          awk '{print $1 "\tpriority:" NR + 1}' "$LIST"
+        )"
+        if [[ -w "$LIST" ]]; then
+          printf '%s\n' "$new" > "$LIST"
+        else
+          printf '%s\n' "$new" | sudo tee "$LIST" >/dev/null
+        fi
+        echo "archive.ubuntu.com now precedes $first"

@@ -214,6 +214,10 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.runners) }}
     steps:
+      # Runs before the job's first apt-get.
+      - name: apt mirror
+        uses: $/.github/actions/apt-mirror
+
       # Some org-provisioned runner images ship without git-lfs, and an lfs
       # checkout fails before any repository code exists to fix it.
       - name: Ensure git-lfs
