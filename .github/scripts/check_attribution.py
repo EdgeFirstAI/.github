@@ -153,8 +153,8 @@ _AUTOMATION_RE = re.compile(
 _DEPENDABOT_RE = re.compile(r"^\d+\+dependabot\[bot\]@users\.noreply\.github\.com$", re.IGNORECASE)
 _FOOTER_RE = re.compile(
     r"^[\W_]*(?:generated|created|made|written|built|authored|produced)\s+(?:with|by|using)\s+"
-    rf"(?:\[[^\]]*\b(?:{_AGENT})\b[^\]]*\]\([^)]*\)|(?:github\s+)?(?:{_AGENT})\b(?:\s+\w+)?)"
-    r"[\s.!]*$",
+    rf"(?:\[[^\]]*\b(?:{_AGENT})\b[^\]]*\]\([^)]*\)|(?:github\s+)?(?:{_AGENT})(?![^\W_])(?:\s+[^\W_]+)?)"
+    r"[\W_]*$",
     re.IGNORECASE,
 )
 _ADDED_AI_RE = re.compile(
@@ -759,6 +759,9 @@ def _self_test() -> int:
         (j("Gene", "rated with Cla", "ude Code"), True, ["ai-footer"]),
         (j("Made with Cur", "sor"), True, ["ai-footer"]),
         (j("Generated-by: Ama", "zon Q Developer"), True, ["ai-trailer"]),
+        (j("**Gene", "rated with Cla", "ude Code**"), True, ["ai-footer"]),
+        (j("_Made with Cur", "sor_"), True, ["ai-footer"]),
+        (j("*Gene", "rated by [Cop", "ilot](https://github.com/features/cop", "ilot)*"), True, ["ai-footer"]),
         (
             j("Co-authored-by: amazon-q-", "developer[bot] <208079219+amazon-q-", "developer[bot]@users.noreply.github.com>"),
             True,
