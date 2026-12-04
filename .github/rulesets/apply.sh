@@ -33,7 +33,8 @@
 #
 # protect-main: reviews. Org admins may merge their own PRs without a human
 # approval (Copilot review is enough for them). Everyone else still needs a
-# review. protect-main-ci: ci-gate, no force-push, no deletion; no bypass.
+# review. protect-main-ci (main, and develop where it exists): ci-gate, no
+# force-push, no deletion; no bypass.
 # protect-release-tags: block create/move/delete of v* tags. GitHub's built-in
 # Actions app (15368) cannot be a bypass actor at org level; tag-release must
 # use RELEASE_TAG_TOKEN owned by an OrganizationAdmin.
