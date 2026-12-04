@@ -45,7 +45,9 @@ again. When the comment can't be written, as on a fork, nothing is stored and
 the next run on any other event fails until the label is added again. The
 commit range starts at origin/BASE_REF when that ref exists, else at BASE_SHA.
 The title and body of a pull request opened by dependabot[bot], renovate[bot]
-or github-actions[bot] are not checked.
+or github-actions[bot] are not checked. Stored fingerprints count only in
+comments updated after the label was last added, and duplicate comments are
+merged into the oldest.
 
 Exit status: 0 clean or accepted, 1 findings, 2 bad usage, a git error or an
 API error.
@@ -635,8 +637,12 @@ def _bot_comments(api, issue: str) -> list[dict]:
     return sorted(comments, key=lambda c: c.get("id", 0))
 
 
-def _stored(comments: list[dict]) -> set[str] | None:
-    sets = [parsed for parsed in (parse_marker(c.get("body") or "") for c in comments) if parsed is not None]
+def _stored(comments: list[dict], since: str) -> set[str] | None:
+    sets = [
+        parsed
+        for parsed in (parse_marker(c.get("body") or "") for c in comments if (c.get("updated_at") or "") >= since)
+        if parsed is not None
+    ]
     return set().union(*sets) if sets else None
 
 
@@ -656,6 +662,7 @@ def run_pr(api=None) -> int:
         comments = _bot_comments(api, issue)
         label = ACCEPT_LABEL in labels
         accepted_by = None
+        labeled_at = ""
         if label:
             events = [
                 e
@@ -663,18 +670,19 @@ def run_pr(api=None) -> int:
                 if e.get("event") == "labeled" and (e.get("label") or {}).get("name") == ACCEPT_LABEL
             ]
             if events:
-                accepted_by = ((events[-1].get("actor") or {}).get("login", "unknown"), events[-1].get("created_at", "")[:10])
+                labeled_at = events[-1].get("created_at") or ""
+                accepted_by = ((events[-1].get("actor") or {}).get("login", "unknown"), labeled_at[:10])
     except (ApiError, subprocess.CalledProcessError, RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
         print(f"::error::attribution check could not read the pull request: {exc}")
         return 2
 
     labeled_now = env.get("EVENT_ACTION") == "labeled" and env.get("EVENT_LABEL") == ACCEPT_LABEL
-    status, accepted, new = evaluate(findings, label, _stored(comments), labeled_now)
+    status, accepted, new = evaluate(findings, label, _stored(comments, labeled_at), labeled_now)
     try:
         comments = _bot_comments(api, issue)
     except (ApiError, OSError, ValueError, KeyError, TypeError):
         pass
-    fresh = _stored(comments)
+    fresh = _stored(comments, labeled_at)
     if label and fresh is not None:
         status, accepted, new = evaluate(findings, label, fresh | (accepted or set()), False)
     docs_url = env.get("DOCS_URL", DOCS_URL)
@@ -1117,7 +1125,9 @@ def _self_test() -> int:
             check("accepted set stored", len(stored), 2)
 
             again = dict(labelled)
-            again[("GET", "/repos/o/r/issues/7/comments")] = [{"id": 11, "body": posted[0], "user": {"login": "github-actions[bot]"}}]
+            again[("GET", "/repos/o/r/issues/7/comments")] = [
+                {"id": 11, "body": posted[0], "user": {"login": "github-actions[bot]"}, "updated_at": "2026-12-04T10:05:00Z"}
+            ]
             status, calls = pr_run(again, pr_body=j("Summary\n\n", footer))
             check("new finding after acceptance fails", status, 1)
             patched = [c for c in calls if c[0] == "PATCH"]
@@ -1125,7 +1135,9 @@ def _self_test() -> int:
             check("new finding marked", "(new)" in (patched[0][2]["body"] if patched else ""), True)
             check("re-accept advice", "remove and add the" in (patched[0][2]["body"] if patched else ""), True)
             forged = dict(labelled)
-            forged[("GET", "/repos/o/r/issues/7/comments")] = [{"id": 12, "body": posted[0], "user": {"login": "mallory"}}]
+            forged[("GET", "/repos/o/r/issues/7/comments")] = [
+                {"id": 12, "body": posted[0], "user": {"login": "mallory"}, "updated_at": "2026-12-04T10:05:00Z"}
+            ]
             status, calls = pr_run(forged)
             check("marker from another user ignored", status, 1)
             unsaved = dict(labelled)
@@ -1137,9 +1149,10 @@ def _self_test() -> int:
             bot = {"login": "github-actions[bot]"}
             unaccepted = render_comment([], [], None, None, "u", True)
             dupes = dict(labelled)
+            after = "2026-12-04T10:05:00Z"
             dupes[("GET", "/repos/o/r/issues/7/comments")] = [
-                {"id": 21, "body": unaccepted, "user": bot},
-                {"id": 22, "body": posted[0], "user": bot},
+                {"id": 21, "body": unaccepted, "user": bot, "updated_at": after},
+                {"id": 22, "body": posted[0], "user": bot, "updated_at": after},
             ]
             status, calls = pr_run(dupes)
             check("duplicate comments merge acceptance", status, 0)
@@ -1147,8 +1160,8 @@ def _self_test() -> int:
             check("oldest comment kept", [c[1] for c in calls if c[0] == "PATCH"], ["/repos/o/r/issues/comments/21"])
             reads = iter(
                 [
-                    [{"id": 31, "body": unaccepted, "user": bot}],
-                    [{"id": 31, "body": posted[0], "user": bot}],
+                    [{"id": 31, "body": unaccepted, "user": bot, "updated_at": after}],
+                    [{"id": 31, "body": posted[0], "user": bot, "updated_at": after}],
                 ]
             )
             racing = dict(labelled)
@@ -1157,6 +1170,12 @@ def _self_test() -> int:
             check("acceptance written by a parallel run kept", status, 0)
             kept = [c[2]["body"] for c in calls if c[0] == "PATCH"]
             check("parallel acceptance not overwritten", parse_marker(kept[0] if kept else "") == stored, True)
+            stale = dict(labelled)
+            stale[("GET", "/repos/o/r/issues/7/comments")] = [
+                {"id": 41, "body": posted[0], "user": bot, "updated_at": "2026-12-04T09:00:00Z"}
+            ]
+            status, calls = pr_run(stale)
+            check("acceptance stored before the latest label ignored", status, 1)
             check("acceptance kept", parse_marker(patched[0][2]["body"] if patched else "") == stored, True)
 
         finally:
