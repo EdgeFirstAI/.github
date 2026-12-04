@@ -86,7 +86,7 @@ AGENT_WORDS = (
     "jules",
     "opencode",
     "zcode",
-    "amazon-q",
+    "amazon[-\\s]q",
     "openhands",
     "junie",
     "kiro",
@@ -158,7 +158,7 @@ _FOOTER_RE = re.compile(
     re.IGNORECASE,
 )
 _ADDED_AI_RE = re.compile(
-    rf"\b(?:generated|written|created|authored|produced|made)\s+(?:with|by|using)\s+"
+    rf"\b(?:generated|written|created|authored|produced|made|built)\s+(?:with|by|using)\s+"
     rf"(?:the\s+help\s+of\s+|an?\s+)?\[?(?:github\s+)?(?:{_AGENT})\b",
     re.IGNORECASE,
 )
@@ -758,6 +758,7 @@ def _self_test() -> int:
         (j("Assisted-by: Cla", "ude Martin <cla", "ude.martin@au-zone.com>"), False, []),
         (j("Gene", "rated with Cla", "ude Code"), True, ["ai-footer"]),
         (j("Made with Cur", "sor"), True, ["ai-footer"]),
+        (j("Generated-by: Ama", "zon Q Developer"), True, ["ai-trailer"]),
         (
             j("Co-authored-by: amazon-q-", "developer[bot] <208079219+amazon-q-", "developer[bot]@users.noreply.github.com>"),
             True,
@@ -870,6 +871,8 @@ def _self_test() -> int:
         (j("# Co-authored-by: Cla", "ude <noreply@anthr", "opic.com>"), ["ai-trailer"]),
         ("Co-authored-by: Ana Lee <ana@au-zone.com>", []),
         (j("/* Co-authored-by: Cla", "ude <noreply@anthr", "opic.com> */"), ["ai-trailer"]),
+        (j("// Bui", "lt with Cur", "sor"), ["ai-footer"]),
+        (j("# Gene", "rated by Ama", "zon Q Developer"), ["ai-footer"]),
         (j("<!-- Co-authored-by: Cop", "ilot <223556219+Cop", "ilot@users.noreply.github.com> -->"), ["ai-trailer"]),
         (j("copy", "right notice that is included in or attached to the work"), []),
         (j("## Copy", "right"), []),
