@@ -6,9 +6,10 @@
 # au-zone.com, sign-offs that name neither the commit's author nor its
 # committer, and copyright lines that don't name Au-Zone, in the pull
 # request's commits, added lines, title and body. It keeps one comment on the
-# pull request listing the findings. The check is not part of `ci-gate` and no
-# ruleset requires it. The `attribution:accepted` label accepts the findings
-# present when it is added. Create the label with:
+# pull request listing the findings. It runs once the pull request is out of
+# draft. The check is not part of `ci-gate` and no ruleset requires it. The
+# `attribution:accepted` label accepts the findings present when it is added.
+# Create the label with:
 #   gh label create "attribution:accepted" --color FBCA04 --description "Attribution findings reviewed and accepted"
 
 name: Attribution
@@ -21,6 +22,7 @@ permissions: {}
 
 jobs:
   attribution:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
