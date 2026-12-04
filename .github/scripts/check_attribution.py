@@ -281,11 +281,12 @@ def check_commit(commit: Commit) -> list[Finding]:
 
 
 _COMMENT_PREFIX_RE = re.compile(r"^\s*(?:#+|//+|/?\*+|--|;+|<!--|%+|>+)?\s*")
+_COMMENT_SUFFIX_RE = re.compile(r"\s*(?:\*/|-->)\s*$")
 
 
 def check_added_line(path: str, lineno: int, line: str) -> list[Finding]:
     where = f"{path}:{lineno}"
-    trailer = _TRAILER_RE.match(_COMMENT_PREFIX_RE.sub("", line, count=1))
+    trailer = _TRAILER_RE.match(_COMMENT_SUFFIX_RE.sub("", _COMMENT_PREFIX_RE.sub("", line, count=1)))
     if trailer and _ai_trailer(trailer.group(1).lower(), trailer.group(2)):
         return [Finding("ai-trailer", where, line.strip())]
     if _ADDED_AI_RE.search(line):
@@ -625,6 +626,20 @@ def _collect(base: str, head: str, title: str, body: str, author: str) -> list[F
     return list(unique.values())
 
 
+def _bot_comments(api, issue: str) -> list[dict]:
+    comments = [
+        c
+        for c in api("GET", f"{issue}/comments?per_page=100")
+        if (c.get("user") or {}).get("login") == COMMENT_AUTHOR and MARKER in (c.get("body") or "")
+    ]
+    return sorted(comments, key=lambda c: c.get("id", 0))
+
+
+def _stored(comments: list[dict]) -> set[str] | None:
+    sets = [parsed for parsed in (parse_marker(c.get("body") or "") for c in comments) if parsed is not None]
+    return set().union(*sets) if sets else None
+
+
 def run_pr(api=None) -> int:
     api = api or _github_api
     env = os.environ
@@ -638,14 +653,7 @@ def run_pr(api=None) -> int:
         base = resolve_base(env.get("BASE_REF", ""), base)
         findings = _collect(base, head, env.get("PR_TITLE", ""), env.get("PR_BODY", ""), env.get("PR_AUTHOR", ""))
         labels = {item["name"] for item in api("GET", f"{issue}/labels?per_page=100")}
-        existing = next(
-            (
-                c
-                for c in api("GET", f"{issue}/comments?per_page=100")
-                if (c.get("user") or {}).get("login") == COMMENT_AUTHOR and MARKER in (c.get("body") or "")
-            ),
-            None,
-        )
+        comments = _bot_comments(api, issue)
         label = ACCEPT_LABEL in labels
         accepted_by = None
         if label:
@@ -661,7 +669,14 @@ def run_pr(api=None) -> int:
         return 2
 
     labeled_now = env.get("EVENT_ACTION") == "labeled" and env.get("EVENT_LABEL") == ACCEPT_LABEL
-    status, accepted, new = evaluate(findings, label, parse_marker(existing["body"]) if existing else None, labeled_now)
+    status, accepted, new = evaluate(findings, label, _stored(comments), labeled_now)
+    try:
+        comments = _bot_comments(api, issue)
+    except (ApiError, OSError, ValueError, KeyError, TypeError):
+        pass
+    fresh = _stored(comments)
+    if label and fresh is not None:
+        status, accepted, new = evaluate(findings, label, fresh | (accepted or set()), False)
     docs_url = env.get("DOCS_URL", DOCS_URL)
     body = render_comment(findings, new, accepted_by, accepted, docs_url, label)
     summary = env.get("GITHUB_STEP_SUMMARY")
@@ -669,8 +684,10 @@ def run_pr(api=None) -> int:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(render_comment(findings, new, accepted_by, accepted, docs_url, label, limit=None))
     try:
-        if existing:
-            api("PATCH", f"/repos/{repository}/issues/comments/{existing['id']}", {"body": body})
+        if comments:
+            api("PATCH", f"/repos/{repository}/issues/comments/{comments[0]['id']}", {"body": body})
+            for duplicate in comments[1:]:
+                api("DELETE", f"/repos/{repository}/issues/comments/{duplicate['id']}")
         elif findings:
             api("POST", f"{issue}/comments", {"body": body})
     except (ApiError, OSError, ValueError) as exc:
@@ -844,6 +861,8 @@ def _self_test() -> int:
         (j("Co-authored-by: Cop", "ilot <223556219+Cop", "ilot@users.noreply.github.com>"), ["ai-trailer"]),
         (j("# Co-authored-by: Cla", "ude <noreply@anthr", "opic.com>"), ["ai-trailer"]),
         ("Co-authored-by: Ana Lee <ana@au-zone.com>", []),
+        (j("/* Co-authored-by: Cla", "ude <noreply@anthr", "opic.com> */"), ["ai-trailer"]),
+        (j("<!-- Co-authored-by: Cop", "ilot <223556219+Cop", "ilot@users.noreply.github.com> -->"), ["ai-trailer"]),
         (j("copy", "right notice that is included in or attached to the work"), []),
         (j("## Copy", "right"), []),
         (j("Copy", "right and licensing are covered in LICENSE."), []),
@@ -1027,6 +1046,8 @@ def _self_test() -> int:
                     calls.append((method, path, body))
                     key = (method, path.split("?")[0])
                     response = api_responses.get(key, [])
+                    if callable(response):
+                        response = response()
                     if isinstance(response, Exception):
                         raise response
                     return response
@@ -1113,6 +1134,29 @@ def _self_test() -> int:
             check("fork label accepts on the label event", status, 0)
             status, calls = pr_run(unsaved)
             check("fork push after acceptance fails", status, 1)
+            bot = {"login": "github-actions[bot]"}
+            unaccepted = render_comment([], [], None, None, "u", True)
+            dupes = dict(labelled)
+            dupes[("GET", "/repos/o/r/issues/7/comments")] = [
+                {"id": 21, "body": unaccepted, "user": bot},
+                {"id": 22, "body": posted[0], "user": bot},
+            ]
+            status, calls = pr_run(dupes)
+            check("duplicate comments merge acceptance", status, 0)
+            check("duplicate comment deleted", [c[1] for c in calls if c[0] == "DELETE"], ["/repos/o/r/issues/comments/22"])
+            check("oldest comment kept", [c[1] for c in calls if c[0] == "PATCH"], ["/repos/o/r/issues/comments/21"])
+            reads = iter(
+                [
+                    [{"id": 31, "body": unaccepted, "user": bot}],
+                    [{"id": 31, "body": posted[0], "user": bot}],
+                ]
+            )
+            racing = dict(labelled)
+            racing[("GET", "/repos/o/r/issues/7/comments")] = lambda: next(reads)
+            status, calls = pr_run(racing)
+            check("acceptance written by a parallel run kept", status, 0)
+            kept = [c[2]["body"] for c in calls if c[0] == "PATCH"]
+            check("parallel acceptance not overwritten", parse_marker(kept[0] if kept else "") == stored, True)
             check("acceptance kept", parse_marker(patched[0][2]["body"] if patched else "") == stored, True)
 
         finally:
