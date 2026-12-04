@@ -134,6 +134,18 @@ cut on stale dependencies is behind the moment it ships.
   not discuss in public.
 - Security issues follow [SECURITY.md](https://github.com/EdgeFirstAI/.github/blob/main/SECURITY.md) — never a public issue.
 
+## Attribution
+
+Whoever submits a change is responsible for it, and Au-Zone Technologies holds the copyright in its projects. Commits, pull requests and files credit the human author and Au-Zone, and nobody else by accident:
+
+- No AI tool is credited: no `Co-authored-by:`, `Assisted-by:` or `Signed-off-by:` trailer for an agent, no agent as author or committer, no "Generated with" footer or agent session link, and no AI credit in code or docs.
+- Au-Zone staff commit with their `@au-zone.com` address, and every `Signed-off-by:` names the commit's author.
+- Anyone else is credited on purpose. Third-party code, assets and copyright lines are recorded in the repository's `NOTICE` file.
+
+The `attribution` check lists anything outside these rules in a comment on the pull request. Fix what you can by amending or squashing your commits and force-pushing, even after review has started. When a finding is intentional, a maintainer adds the `attribution:accepted` label. The label accepts the findings present when it is added; anything found later fails the check again.
+
+Outside contributions are welcome. Your commits are flagged because your address isn't `@au-zone.com`, and that's expected: a maintainer reviews the contribution, accepts the finding and records you in `NOTICE`.
+
 ## License
 
 Contributions are made under the repository's license; see its `LICENSE` file.

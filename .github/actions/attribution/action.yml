@@ -1,0 +1,20 @@
+name: Attribution
+description: Fail a pull request whose commits, added lines, title or body carry AI attribution, an address outside au-zone.com or unrecorded third-party credit, unless the findings are accepted with the attribution:accepted label
+runs:
+  using: composite
+  steps:
+    - name: Check attribution
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        PR_BODY: ${{ github.event.pull_request.body }}
+        EVENT_ACTION: ${{ github.event.action }}
+        EVENT_LABEL: ${{ github.event.label.name }}
+        SCRIPT_DIR: ${{ github.action_path }}/../../scripts
+      run: python3 "$SCRIPT_DIR/check_attribution.py" pr
