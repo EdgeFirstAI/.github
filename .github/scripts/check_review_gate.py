@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Check that every review comment on a pull request has been answered.
 
-Passes when both hold:
+Passes when all hold:
 
 - Copilot has submitted a review, or an organisation member or collaborator
   other than the author currently approves: their latest approval, change
   request or dismissal is an approval.
 - Every review thread started by Copilot or by a reviewer has a reply from a
   user other than the one who started it. Threads the author starts are exempt.
+- The pull request does not carry the `needs-decision` label.
 
 Thread resolution is not checked here; the ruleset's conversation-resolution
 rule enforces it.
@@ -37,6 +38,7 @@ import urllib.request
 COPILOT_LOGINS = frozenset({"copilot-pull-request-reviewer", "copilot-pull-request-reviewer[bot]"})
 APPROVER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 OPINION_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
+BLOCKING_LABEL = "needs-decision"
 
 REVIEWS_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -44,6 +46,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
     pullRequest(number: $number) {
       author { login }
       headRefOid
+      labels(first: 100) { nodes { name } }
       reviews(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes { state authorAssociation author { __typename login } commit { oid } }
@@ -106,13 +109,19 @@ def current_approval(pr_author: str, reviews: list[dict]) -> bool:
     )
 
 
-def evaluate(pr_author: str, reviews: list[dict], threads: list[dict]) -> tuple[bool, list[str]]:
-    """Return (passed, problems) for a pull request's reviews and review threads.
+def evaluate(
+    pr_author: str, reviews: list[dict], threads: list[dict], labels: list[str] | None = None
+) -> tuple[bool, list[str]]:
+    """Return (passed, problems) for a pull request's reviews, review threads and labels.
 
     `reviews` and `threads` are GraphQL `PullRequestReview` and
-    `PullRequestReviewThread` nodes shaped as in the queries above.
+    `PullRequestReviewThread` nodes shaped as in the queries above; `labels` are
+    label names.
     """
     problems: list[str] = []
+
+    if BLOCKING_LABEL in (labels or []):
+        problems.append(f"The pull request has the {BLOCKING_LABEL} label: a maintainer decides, then removes the label.")
 
     copilot_reviewed = any(is_copilot(r.get("author")) for r in reviews)
     if not (copilot_reviewed or current_approval(pr_author, reviews)):
@@ -193,7 +202,8 @@ def main() -> int:
         return 2
 
     pr_author = (pr.get("author") or {}).get("login", "")
-    passed, problems = evaluate(pr_author, reviews, threads)
+    labels = [n.get("name", "") for n in ((pr.get("labels") or {}).get("nodes") or [])]
+    passed, problems = evaluate(pr_author, reviews, threads, labels)
 
     lines = ["## Review gate", ""]
     if passed:
@@ -267,6 +277,14 @@ def _self_test() -> int:
         "another reviewer's change request leaves an approval standing",
         passes([review(bob, "APPROVED"), review(carol, "CHANGES_REQUESTED")], []),
         True,
+    )
+
+    check("needs-decision label blocks", evaluate("alice", copilot_review, [], ["needs-decision"])[0], False)
+    check("other labels pass", evaluate("alice", copilot_review, [], ["ci:full"])[0], True)
+    check(
+        "label blocks even with every thread answered",
+        evaluate("alice", copilot_review, [thread(cop, alice)], ["needs-decision"])[0],
+        False,
     )
 
     head = [{"author": cop, "commit": {"oid": "abc"}}]
