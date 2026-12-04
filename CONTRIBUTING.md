@@ -139,7 +139,7 @@ cut on stale dependencies is behind the moment it ships.
 Whoever submits a change is responsible for it, and Au-Zone Technologies holds the copyright in its projects. Commits, pull requests and files credit the human author and Au-Zone, and nobody else by accident:
 
 - No AI tool is credited: no `Co-authored-by:`, `Assisted-by:` or `Signed-off-by:` trailer for an agent, no agent as author or committer, no "Generated with" footer or agent session link, and no AI credit in code or docs.
-- Au-Zone staff commit with their `@au-zone.com` address, and every `Signed-off-by:` names the commit's author.
+- Au-Zone staff commit with their `@au-zone.com` address, and every `Signed-off-by:` names the commit's author or the person who committed it, as when applying or squashing someone else's work.
 - Anyone else is credited on purpose. Third-party code, assets and copyright lines are recorded in the repository's `NOTICE` file.
 
 The `attribution` check lists anything outside these rules in a comment on the pull request. Fix what you can by amending or squashing your commits and force-pushing, even after review has started. When a finding is intentional, a maintainer adds the `attribution:accepted` label. The label accepts the findings present when it is added; anything found later fails the check again.

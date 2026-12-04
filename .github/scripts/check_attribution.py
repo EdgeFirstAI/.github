@@ -11,7 +11,8 @@ Findings, by kind:
 - session-link: a link to an AI agent session.
 - non-au-zone-identity: an author, committer, sign-off or co-author address
   outside au-zone.com that is not a known automation identity.
-- signoff-mismatch: a Signed-off-by that does not name the commit's author.
+- signoff-mismatch: a Signed-off-by that names neither the commit's author nor
+  its committer.
 - third-party-credit: an added copyright line that does not name Au-Zone.
 
 Installed as .git/hooks/commit-msg, it deletes lines that certainly come from
@@ -449,7 +450,7 @@ _ADVICE = {
     "ai-footer": "remove the AI credit",
     "session-link": "remove the link",
     "non-au-zone-identity": f"use your `@{ALLOWED_DOMAIN}` address, or accept it on purpose and record the contributor in NOTICE",
-    "signoff-mismatch": "sign off only as the commit's author",
+    "signoff-mismatch": "sign off only as the commit's author or committer",
     "third-party-credit": "confirm it is intentional and recorded in NOTICE",
 }
 
