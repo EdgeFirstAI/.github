@@ -17,10 +17,6 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review, labeled, unlabeled]
 
-concurrency:
-  group: attribution-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
-
 permissions: {}
 
 jobs:
