@@ -7,13 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.2.0] - 2026-12-05
+
 ### Added
 
 - **`attribution` check for pull requests.** The new `attribution` action and `templates/attribution.yml` caller run `check_attribution.py` over a pull request's commits, added lines, title and body. They report AI attribution (agent trailers, authors, footers and session links), addresses outside `au-zone.com`, sign-offs that name neither the commit's author nor its committer, and copyright lines that don't name Au-Zone. The job keeps one comment on the pull request listing the findings and fails until they are fixed or accepted with the `attribution:accepted` label. The label accepts the findings present when it is added, so a later finding fails the check again. Dependabot, Renovate, GitHub Actions and GitHub's own squash-merge committer are not flagged. It runs once a pull request is out of draft. The check is not part of `ci-gate` and no ruleset requires it. Only the comment the job writes itself is trusted. On a fork, where the token can't write comments, the findings go to the job summary and the label has to be added again after each push. The same script runs locally as a `commit-msg` hook that removes AI trailers, and with `local`, `history` and `text` modes for checking a branch, a repository's history or a pull request body. `CONTRIBUTING.md` gains an Attribution section.
+- **`review-gate` check: every review comment answered on `main` and `develop`.** The new `review-gate` action and `templates/review-gate.yml` caller run `check_review_gate.py`, which fails a pull request into `main` or `develop` until Copilot has reviewed it or an organisation member other than the author approves it, every thread Copilot or a reviewer started has a reply from someone else, and the pull request has no `needs-decision` label. It waits up to 10 minutes for Copilot to review the latest push before deciding. The new `protect-review` ruleset covers repositories with the `review_gate` custom property, which `apply.sh` creates. It requires `review-gate`, every conversation resolved and a Copilot review on each push, rejects force-pushes and deletion, and has no bypass. It sets no approval count, so `develop` needs no human approval while `main` keeps its own. Copy the template into a repository before setting its property, or merges wait on a check that never reports.
 - **`templates/actionlint.yaml` lists the organisation's larger-runner labels.** actionlint does not know the organisation's larger runners (`ubuntu-22.04-large`, `ubuntu-22.04-xlarge`, `ubuntu-22.04-arm-private`, `ubuntu-22.04-arm-large`, `ubuntu-22.04-arm-xlarge`, `ubuntu-24.04-xlarge`, `ubuntu-24.04-arm-xlarge` and `windows-latest-16-cores`) and reports them as unknown. A repository copies the template to `.github/actionlint.yaml` and adds its own self-hosted labels. The macOS larger runners, such as `macos-latest-xlarge`, are built into actionlint and need no entry.
 
 ### Changed
 
+- **`ci-gate` is required on `develop` as well as `main`.** `protect-main-ci` now covers `develop` with the same rules: `ci-gate` required, no force-push, no deletion and no bypass. A repository without a `develop` branch is unaffected.
 - **Board binaries run at libtest's default thread count.** `board-run` no longer passes `--test-threads=1` to each `binaries` entry. A repository whose tests can't share a process sets the new `binary-args` input (`board-binary-args` in `rust-full.yml`), for example `--test-threads=1`, and states why at the call site.
 
 ### Fixed
@@ -622,6 +626,7 @@ Everything here is exercised by a real release: `EdgeFirstAI/ara2-rs` v0.18.0 wa
   precedence over `ci:hardware`. PyPI publish requires the reusable release
   job to succeed.
 
+[5.2.0]: https://github.com/EdgeFirstAI/.github/compare/v5.1.1...v5.2.0
 [5.1.1]: https://github.com/EdgeFirstAI/.github/compare/v5.1.0...v5.1.1
 [5.1.0]: https://github.com/EdgeFirstAI/.github/compare/v5.0.0...v5.1.0
 [5.0.0]: https://github.com/EdgeFirstAI/.github/compare/v4.0.0...v5.0.0
