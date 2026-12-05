@@ -67,6 +67,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 
 ALLOWED_DOMAIN = "au-zone.com"
@@ -225,23 +226,38 @@ def _body_finding(line: str, where: str) -> Finding | None:
     return None
 
 
-def check_text(text: str, where: str) -> list[Finding]:
+def _lines(text: str) -> list[str]:
+    return [line.removesuffix("\r") for line in text.split("\n")]
+
+
+def _each_line(text: str, check: Callable[[str], list[Finding]]) -> list[Finding]:
     findings = []
-    for line in text.splitlines():
-        trailer = _TRAILER_RE.match(line)
-        if trailer:
-            key, value = trailer.group(1).lower(), trailer.group(2)
-            if _ai_trailer(key, value):
-                findings.append(Finding("ai-trailer", where, line.strip()))
-            elif key in ("co-authored-by", "signed-off-by"):
-                email = _identity(value)[1]
-                if not (_au_zone(email) or _automation(email)):
-                    findings.append(Finding("non-au-zone-identity", where, line.strip()))
-            continue
-        finding = _body_finding(line, where)
-        if finding:
-            findings.append(finding)
+    for line in _lines(text):
+        found = check(line)
+        parts = line.splitlines()
+        if not found and len(parts) > 1:
+            found = [f for part in parts for f in check(part)]
+        findings += found
     return findings
+
+
+def _text_line(line: str, where: str) -> list[Finding]:
+    trailer = _TRAILER_RE.match(line)
+    if trailer:
+        key, value = trailer.group(1).lower(), trailer.group(2)
+        if _ai_trailer(key, value):
+            return [Finding("ai-trailer", where, line.strip())]
+        if key in ("co-authored-by", "signed-off-by"):
+            email = _identity(value)[1]
+            if not (_au_zone(email) or _automation(email)):
+                return [Finding("non-au-zone-identity", where, line.strip())]
+        return []
+    finding = _body_finding(line, where)
+    return [finding] if finding else []
+
+
+def check_text(text: str, where: str) -> list[Finding]:
+    return _each_line(text, lambda line: _text_line(line, where))
 
 
 def check_commit(commit: Commit) -> list[Finding]:
@@ -257,29 +273,30 @@ def check_commit(commit: Commit) -> list[Finding]:
         elif not (_au_zone(email) or _automation(email)):
             findings.append(Finding("non-au-zone-identity", where, text))
     signers = {commit.author_email.lower(), commit.committer_email.lower()}
-    for line in commit.message.splitlines():
+
+    def message_line(line: str) -> list[Finding]:
         trailer = _TRAILER_RE.match(line)
         if not trailer:
             finding = _body_finding(line, where)
-            if finding:
-                findings.append(finding)
-            continue
+            return [finding] if finding else []
         key, value = trailer.group(1).lower(), trailer.group(2)
         if _ai_trailer(key, value):
-            findings.append(Finding("ai-trailer", where, line.strip()))
-            continue
+            return [Finding("ai-trailer", where, line.strip())]
         if key not in ("co-authored-by", "signed-off-by"):
-            continue
+            return []
         email = _identity(value)[1].lower()
+        found = []
         if key == "signed-off-by":
             if _DEPENDABOT_RE.match(commit.author_email) and email == "support@github.com":
-                continue
+                return []
             if email in signers:
-                continue
-            findings.append(Finding("signoff-mismatch", where, line.strip()))
+                return []
+            found.append(Finding("signoff-mismatch", where, line.strip()))
         if not (_au_zone(email) or _automation(email)):
-            findings.append(Finding("non-au-zone-identity", where, line.strip()))
-    return findings
+            found.append(Finding("non-au-zone-identity", where, line.strip()))
+        return found
+
+    return findings + _each_line(commit.message, message_line)
 
 
 _COMMENT_PREFIX_RE = re.compile(r"^\s*(?:#+|//+|/?\*+|--|;+|<!--|%+|>+)?\s*")
@@ -287,7 +304,10 @@ _COMMENT_SUFFIX_RE = re.compile(r"\s*(?:\*/|-->)\s*$")
 
 
 def check_added_line(path: str, lineno: int, line: str) -> list[Finding]:
-    where = f"{path}:{lineno}"
+    return _each_line(line, lambda part: _added_line(f"{path}:{lineno}", part))
+
+
+def _added_line(where: str, line: str) -> list[Finding]:
     trailer = _TRAILER_RE.match(_COMMENT_SUFFIX_RE.sub("", _COMMENT_PREFIX_RE.sub("", line, count=1)))
     if trailer and _ai_trailer(trailer.group(1).lower(), trailer.group(2)):
         return [Finding("ai-trailer", where, line.strip())]
@@ -301,19 +321,22 @@ def check_added_line(path: str, lineno: int, line: str) -> list[Finding]:
 
 
 def strip_message(text: str) -> str:
-    return "".join(line for line in text.splitlines(keepends=True) if not _certain(line.rstrip("\r\n")))
+    lines = text.split("\n")
+    kept = [line + "\n" for line in lines[:-1] if not _certain(line.removesuffix("\r"))]
+    if not _certain(lines[-1].removesuffix("\r")):
+        kept.append(lines[-1])
+    return "".join(kept)
 
 
 def _git(args: list[str], cwd: str | None = None) -> str:
     result = subprocess.run(
         ["git", "-c", "core.quotepath=off", *args],
         cwd=cwd,
-        check=True,
         capture_output=True,
-        encoding="utf-8",
-        errors="replace",
     )
-    return result.stdout
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, result.args, result.stdout, result.stderr.decode("utf-8", errors="replace"))
+    return result.stdout.decode("utf-8", errors="replace")
 
 
 def git_commits(rev_range: str, cwd: str | None = None) -> list[Commit]:
@@ -371,7 +394,7 @@ def git_added_lines(base: str, head: str, cwd: str | None = None) -> list[tuple[
     path = None
     in_header = False
     lineno = 0
-    for line in out.splitlines():
+    for line in _lines(out):
         if line.startswith("diff --git "):
             path, in_header = None, True
         elif in_header and line.startswith("+++ "):
@@ -780,6 +803,16 @@ def _self_test() -> int:
         j("PROJ-1: Change\n\nBody\n\n", signoff, "\n"),
     )
 
+    vendor_trailer = j("Co-authored-by: Pat\x0bLee <noreply@anthr", "opic.com>")
+    check("vertical tab stays in the line", kinds(check_text(vendor_trailer, "body")), ["ai-trailer"])
+    footer_line = j("Gene", "rated with Cla", "ude Code")
+    for brk in ("\x0b", "\x0c", "\r", "\u2028"):
+        check(f"footer after {brk!r}", kinds(check_text(j("Done", brk, footer_line), "body")), ["ai-footer"])
+    check("copyright after a form feed", kinds(check_added_line("a.c", 1, j("x\x0cCopy", "right (c) 2019 Example Corp"))), ["third-party-credit"])
+    check("copyright after a carriage return", kinds(check_added_line("a.c", 1, j("x\rCopy", "right (c) 2019 Example Corp"))), ["third-party-credit"])
+    tabbed = j("PROJ-1: Change\n\nFine\x0b", trailer_cases[0][0], "\n", signoff, "\n")
+    check("strip splits only on newlines", strip_message(tabbed), tabbed)
+
     def commit(
         message: str,
         author: tuple[str, str] = ("Sébastien Taylor", "sebastien@au-zone.com"),
@@ -994,6 +1027,18 @@ def _self_test() -> int:
         odd_commits = git_commits("HEAD~1..HEAD", cwd=repo)
         check("control characters keep the commit", len(odd_commits), 1)
         check("control characters keep later trailers", kinds(check_commit(odd_commits[0])) if odd_commits else [], ["ai-trailer"])
+        git("reset", "-q", "--hard", "HEAD~1")
+        with open(os.path.join(repo, "page.c"), "w", encoding="utf-8", newline="") as handle:
+            handle.write("a\x0cb\r\nc\rd\ne\n")
+        git("add", "page.c")
+        git("commit", "-q", "-m", j("PROJ-1: Page break\n\nLine\rmore\n\n", signoff))
+        check(
+            "added lines split only on newlines",
+            git_added_lines("HEAD~1", "HEAD", cwd=repo),
+            [("page.c", 1, "a\x0cb"), ("page.c", 2, "c\rd"), ("page.c", 3, "e")],
+        )
+        page_commits = git_commits("HEAD~1..HEAD", cwd=repo)
+        check("commit keeps a carriage return", "Line\rmore" in (page_commits[0].message if page_commits else ""), True)
         git("reset", "-q", "--hard", "HEAD~1")
         check("added finding", [(f.kind, f.where) for f in found], [("third-party-credit", "vendor.c:1")])
 
