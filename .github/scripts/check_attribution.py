@@ -171,6 +171,9 @@ _COPYRIGHT_RE = re.compile(
 )
 
 
+_AI_KINDS = ("ai-trailer", "ai-author", "ai-footer", "session-link")
+
+
 def fingerprint(finding: Finding) -> str:
     key = f"{finding.kind}\0{finding.where}\0{finding.text}"
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
@@ -235,8 +238,10 @@ def _each_line(text: str, check: Callable[[str], list[Finding]]) -> list[Finding
     for line in _lines(text):
         found = check(line)
         parts = line.splitlines()
-        if not found and len(parts) > 1:
-            found = [f for part in parts for f in check(part)]
+        if len(parts) > 1:
+            pieces = [f for part in parts for f in check(part)]
+            seen = {f.kind for f in found}
+            found += [f for f in pieces if f.kind not in seen and (not seen or f.kind in _AI_KINDS)]
         findings += found
     return findings
 
@@ -500,7 +505,7 @@ COMMENT_AUTHOR = "github-actions[bot]"
 DOCS_URL = "https://github.com/EdgeFirstAI/.github/blob/main/CONTRIBUTING.md#attribution"
 _MARKER_RE = re.compile(r"<!-- sps-attribution(?: accepted=([0-9a-f,]*))? -->")
 _SECTIONS = (
-    ("AI attribution", ("ai-trailer", "ai-author", "ai-footer", "session-link")),
+    ("AI attribution", _AI_KINDS),
     ("Au-Zone identity", ("non-au-zone-identity", "signoff-mismatch")),
     ("Third-party attribution", ("third-party-credit",)),
 )
@@ -810,6 +815,10 @@ def _self_test() -> int:
         check(f"footer after {brk!r}", kinds(check_text(j("Done", brk, footer_line), "body")), ["ai-footer"])
     check("copyright after a form feed", kinds(check_added_line("a.c", 1, j("x\x0cCopy", "right (c) 2019 Example Corp"))), ["third-party-credit"])
     check("copyright after a carriage return", kinds(check_added_line("a.c", 1, j("x\rCopy", "right (c) 2019 Example Corp"))), ["third-party-credit"])
+    masked = j("Co-authored-by: Bob <bob@nvidia.com>\x0b", footer_line)
+    check("a piece's finding is not hidden by the line's", kinds(check_text(masked, "body")), ["ai-footer", "non-au-zone-identity"])
+    masked_added = j("// Copy", "right (c) 2019 Example Corp\x0c", trailer_cases[0][0])
+    check("a piece's finding is not hidden in an added line", kinds(check_added_line("a.c", 1, masked_added)), ["ai-trailer", "third-party-credit"])
     tabbed = j("PROJ-1: Change\n\nFine\x0b", trailer_cases[0][0], "\n", signoff, "\n")
     check("strip splits only on newlines", strip_message(tabbed), tabbed)
 
