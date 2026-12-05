@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`review-gate` no longer shows a cancelled run as a failed check.** One push, a review and a reply often start the caller at the same moment, and `templates/review-gate.yml`'s concurrency group cancelled all but one of those runs. GitHub reports a cancelled run as the check's result, so the pull request showed a failed `review-gate` while another run had passed. The template no longer has a concurrency group: every run completes and checks the pull request as it stands when it finishes. Remove the `concurrency` block from an existing caller to pick this up.
+
 ## [5.2.0] - 2026-12-05
 
 ### Added
