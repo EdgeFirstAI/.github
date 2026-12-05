@@ -1,0 +1,37 @@
+# Caller skeleton — copy into the product repository as .github/workflows/attribution.yml
+# Replace the all-zero placeholder in every EdgeFirstAI/.github `uses:` with
+# the commit you intend to pin, then let Dependabot bump it.
+#
+# Reports the `attribution` check: AI attribution, addresses outside
+# au-zone.com, sign-offs that name neither the commit's author nor its
+# committer, and copyright lines that don't name Au-Zone, in the pull
+# request's commits, added lines, title and body. It keeps one comment on the
+# pull request listing the findings. It runs once the pull request is out of
+# draft. The check is not part of `ci-gate` and no ruleset requires it. The
+# `attribution:accepted` label accepts the findings present when it is added.
+# Create the label with:
+#   gh label create "attribution:accepted" --color FBCA04 --description "Attribution findings reviewed and accepted"
+
+name: Attribution
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review, labeled, unlabeled]
+
+permissions: {}
+
+jobs:
+  attribution:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: EdgeFirstAI/.github/.github/actions/attribution@0000000000000000000000000000000000000000

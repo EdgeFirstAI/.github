@@ -152,6 +152,9 @@ jobs:
       - name: review gate
         run: python3 .github/scripts/check_review_gate.py --self-test
 
+      - name: attribution check
+        run: python3 .github/scripts/check_attribution.py --self-test
+
       - name: apt mirror lists
         run: |
           set -euo pipefail
