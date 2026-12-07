@@ -2,7 +2,9 @@
 """Resolve rust-full.yml lane selection and runner classes.
 
 Configuration arrives as environment variables and results are appended to
-$GITHUB_OUTPUT. Run with --self-test to execute the unit tests; ci.yml does.
+$GITHUB_OUTPUT. A table of every lane, whether it runs and why not, is
+appended to $GITHUB_STEP_SUMMARY. Run with --self-test to execute the unit
+tests; ci.yml does.
 """
 
 import json
@@ -179,6 +181,66 @@ def resolve(env):
     }
 
 
+def _runner(value):
+    return ", ".join(value) if isinstance(value, list) else value
+
+
+def lane_summary(env, result):
+    """Return (lane, runs, detail) rows: the runner when it runs, why not otherwise."""
+    raw = (env.get("LANES") or "all").strip()
+    lanes = parse_lanes(raw)
+    untrusted = (f"`{env.get('EVENT') or 'unknown'}` events can carry a fork's code "
+                 "and never reach self-hosted runners")
+    no_host = f"`lanes: {raw}` selects no host lane"
+    rows = [
+        ("Linux x86_64", result["do_host"], _runner(result["linux"]) if result["do_host"] else no_host),
+        ("Linux aarch64", result["do_arm"], _runner(result["linux_arm"]) if result["do_arm"] else no_host),
+    ]
+    for name, key, skip, flag in (("macOS", "do_macos", "SKIP_MAC", "skip-macos"),
+                                  ("Windows", "do_windows", "SKIP_WIN", "skip-windows")):
+        if result[key]:
+            detail = _runner(result[key[3:]])
+        elif not result["do_host"]:
+            detail = no_host
+        else:
+            detail = f"`{flag}: {env.get(skip)}`"
+        rows.append((name, result[key], detail))
+    if result["do_gpu"]:
+        detail = _runner(result["gpu"])
+    elif "gpu" not in lanes:
+        detail = f"`lanes: {raw}` selects no gpu lane; `all` never implies it"
+    elif not (env.get("GPU_ARGS") or "").strip():
+        detail = "`gpu-args` is empty"
+    else:
+        detail = untrusted
+    rows.append(("CUDA GPU", result["do_gpu"], detail))
+    if result["do_hardware"]:
+        for board in result["board_matrix"]:
+            rows.append((f"Board {board['runner']}", True, _runner(board["labels"])))
+    else:
+        if "hardware" not in lanes:
+            detail = f"`lanes: {raw}` selects no hardware lane"
+        elif not result["same_repo"]:
+            detail = untrusted
+        else:
+            detail = "`boards` is empty"
+        rows.append(("Boards", False, detail))
+    if str(result["do_nightly"]).lower() != "true":
+        rows.append(("Feature combinations", False, "`nightly: false`"))
+    elif not (env.get("HACK_ARGS") or "").strip():
+        rows.append(("Feature combinations", False, "`hack-args` is empty"))
+    else:
+        rows.append(("Feature combinations", True, _runner(result["linux"])))
+    return rows
+
+
+def summary_markdown(rows):
+    lines = ["### Lanes", "", "| Lane | Runs | Runner, or why it is skipped |", "|---|---|---|"]
+    for lane, runs, detail in rows:
+        lines.append(f"| {lane} | {'yes' if runs else '**skipped**'} | {detail} |")
+    return "\n".join(lines) + "\n"
+
+
 def _emit(result, stream):
     for key, value in result.items():
         if key in ("linux", "linux_arm", "archive", "macos", "windows", "gpu"):
@@ -203,6 +265,12 @@ def main():
             _emit(result, handle)
     else:
         _emit(result, sys.stdout)
+    summary = summary_markdown(lane_summary(os.environ, result))
+    print(summary)
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.write(summary + "\n")
     return 0
 
 
@@ -377,6 +445,41 @@ def _self_test() -> int:
     check("fork pull_request same_repo",
           resolve({**base, "EVENT": "pull_request",
                    "PR_HEAD_REPO": "someone/hal"})["same_repo"], False)
+
+    def why(env, lane):
+        rows = lane_summary(env, resolve(env))
+        return next((runs, detail) for name, runs, detail in rows if name == lane)
+
+    check("summary linux runs", why(base, "Linux x86_64"), (True, "self-hosted, Linux, X64, build"))
+    check("summary board runs", why(base, "Board imx8mp-evk"),
+          (True, "self-hosted, imx8mp-evk"))
+    check("summary skip-macos", why({**base, "SKIP_MAC": "true"}, "macOS"),
+          (False, "`skip-macos: true`"))
+    check("summary hardware-only host", why({**base, "LANES": "hardware"}, "Linux x86_64"),
+          (False, "`lanes: hardware` selects no host lane"))
+    check("summary hardware-only macos", why({**base, "LANES": "hardware"}, "macOS"),
+          (False, "`lanes: hardware` selects no host lane"))
+    check("summary no gpu lane", why(base, "CUDA GPU"),
+          (False, "`lanes: all` selects no gpu lane; `all` never implies it"))
+    check("summary gpu without args", why({**base, "LANES": "gpu"}, "CUDA GPU"),
+          (False, "`gpu-args` is empty"))
+    check("summary host-only boards", why({**base, "LANES": "host"}, "Boards"),
+          (False, "`lanes: host` selects no hardware lane"))
+    check("summary no boards", why({**base, "BOARDS": ""}, "Boards"),
+          (False, "`boards` is empty"))
+    fork = {**base, "EVENT": "pull_request", "PR_HEAD_REPO": "someone/hal"}
+    check("summary fork boards", why(fork, "Boards")[0], False)
+    check("summary fork boards reason", "fork" in why(fork, "Boards")[1], True)
+    check("summary fork gpu reason",
+          "fork" in why({**fork, "LANES": "all,gpu", "GPU_ARGS": "-x"}, "CUDA GPU")[1], True)
+    check("summary nightly off", why(base, "Feature combinations"), (False, "`nightly: false`"))
+    nightly = dict(base, NIGHTLY="true")
+    check("summary hack-args empty", why(nightly, "Feature combinations"), (False, "`hack-args` is empty"))
+    hack = dict(nightly, HACK_ARGS="--each-feature")
+    check("summary hack-args set", why(hack, "Feature combinations")[0], True)
+    check("summary table marks skips",
+          "| macOS | **skipped** |" in summary_markdown(lane_summary(
+              {**base, "SKIP_MAC": "true"}, resolve({**base, "SKIP_MAC": "true"}))), True)
 
     for f in failures:
         print(f"FAIL {f}", file=sys.stderr)

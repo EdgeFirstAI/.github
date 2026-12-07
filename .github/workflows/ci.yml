@@ -155,6 +155,9 @@ jobs:
       - name: attribution check
         run: python3 .github/scripts/check_attribution.py --self-test
 
+      - name: test report
+        run: python3 .github/scripts/test_report.py --self-test
+
       - name: apt mirror lists
         run: |
           set -euo pipefail

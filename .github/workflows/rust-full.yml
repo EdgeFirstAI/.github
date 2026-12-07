@@ -212,6 +212,7 @@ jobs:
           skip-macos: ${{ inputs.skip-macos }}
           skip-windows: ${{ inputs.skip-windows }}
           nightly: ${{ inputs.nightly }}
+          hack-args: ${{ inputs.hack-args }}
           gpu-args: ${{ inputs.gpu-args }}
 
   linux:
@@ -291,9 +292,20 @@ jobs:
         env:
           PROFILE_ARG: ${{ hashFiles('.config/nextest.toml') != '' && '--profile ci' || '' }}
         run: |
+          set -o pipefail
           # shellcheck disable=SC2086  # PROFILE_ARG carries "--profile ci" and must split
           cargo llvm-cov nextest --lcov --output-path coverage-linux.lcov \
-            ${{ inputs.nextest-args }} $PROFILE_ARG
+            ${{ inputs.nextest-args }} $PROFILE_ARG 2>&1 | tee "$RUNNER_TEMP/nextest-linux.log"
+
+      - name: Report skipped tests
+        if: always()
+        uses: $/.github/actions/test-report
+        with:
+          title: linux
+          paths: |
+            target/llvm-cov-target/nextest
+            target/nextest
+            ${{ runner.temp }}/nextest-linux.log
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -368,9 +380,20 @@ jobs:
           NEXTEST_ARGS: ${{ inputs.nextest-args }}
           GPU_ARGS: ${{ inputs.gpu-args }}
         run: |
+          set -o pipefail
           # shellcheck disable=SC2086  # all three are cargo argument lists and must split
           cargo llvm-cov nextest --lcov --output-path coverage-gpu.lcov \
-            $NEXTEST_ARGS $GPU_ARGS $PROFILE_ARG
+            $NEXTEST_ARGS $GPU_ARGS $PROFILE_ARG 2>&1 | tee "$RUNNER_TEMP/nextest-gpu.log"
+
+      - name: Report skipped tests
+        if: always()
+        uses: $/.github/actions/test-report
+        with:
+          title: gpu
+          paths: |
+            target/llvm-cov-target/nextest
+            target/nextest
+            ${{ runner.temp }}/nextest-gpu.log
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -448,8 +471,19 @@ jobs:
       - name: Tests with coverage
         if: needs.setup.outputs.do_host == 'true'
         run: |
+          set -o pipefail
           cargo llvm-cov nextest --lcov --output-path coverage-linux-arm.lcov \
-            ${{ inputs.nextest-args }}
+            ${{ inputs.nextest-args }} 2>&1 | tee "$RUNNER_TEMP/nextest-linux-arm.log"
+
+      - name: Report skipped tests
+        if: always() && needs.setup.outputs.do_host == 'true'
+        uses: $/.github/actions/test-report
+        with:
+          title: linux-arm
+          paths: |
+            target/llvm-cov-target/nextest
+            target/nextest
+            ${{ runner.temp }}/nextest-linux-arm.log
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: needs.setup.outputs.do_host == 'true'
@@ -701,7 +735,22 @@ jobs:
           tools: nextest,cargo-llvm-cov
           cache-key: full-macos
 
-      - run: cargo llvm-cov nextest --lcov --output-path coverage-macos.lcov ${{ inputs.nextest-args }}
+      - name: Tests with coverage
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo llvm-cov nextest --lcov --output-path coverage-macos.lcov ${{ inputs.nextest-args }} \
+            2>&1 | tee "$RUNNER_TEMP/nextest-macos.log"
+
+      - name: Report skipped tests
+        if: always()
+        uses: $/.github/actions/test-report
+        with:
+          title: macos
+          paths: |
+            target/llvm-cov-target/nextest
+            target/nextest
+            ${{ runner.temp }}/nextest-macos.log
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -777,8 +826,22 @@ jobs:
           tools: nextest,cargo-llvm-cov
           cache-key: full-windows
 
-      - shell: bash
-        run: cargo llvm-cov nextest --lcov --output-path coverage-windows.lcov ${{ inputs.nextest-args }}
+      - name: Tests with coverage
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo llvm-cov nextest --lcov --output-path coverage-windows.lcov ${{ inputs.nextest-args }} \
+            2>&1 | tee "$RUNNER_TEMP/nextest-windows.log"
+
+      - name: Report skipped tests
+        if: always()
+        uses: $/.github/actions/test-report
+        with:
+          title: windows
+          paths: |
+            target/llvm-cov-target/nextest
+            target/nextest
+            ${{ runner.temp }}/nextest-windows.log
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -855,6 +918,8 @@ jobs:
           min-tests: ${{ inputs.board-min-tests }}
           archive-artifact: nextest-archive-aarch64
           profraw-artifact: coverage-hardware-${{ matrix.runner }}
+          title: ${{ matrix.runner }}
+          logs-artifact: test-logs-${{ matrix.runner }}
 
   process-hardware-coverage:
     name: Merge board coverage

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Skipped tests are listed with their reasons.** The new `test-report` action and `test_report.py` read JUnit reports and test logs and write to the step summary the tests skipped at run time with their reasons, the tests not run (ignored, or filtered out by nextest), and the other `WARNING:` lines tests printed. They raise one warning annotation per distinct skip reason, up to ten, and a notice when no report was found. A Rust test reports a skip by printing `WARNING: SKIPPED: <reason>` to stderr before it returns; pytest skips and `pytest -rs` lines are read as well. `rust-quick.yml` and every host lane of `rust-full.yml` run it after their nextest step, reading `target/nextest`, `target/llvm-cov-target/nextest` and the step's output. A repository sees in-test skips only when `.config/nextest.toml` sets `junit.path` and `junit.store-success-output = true`.
+- **Board jobs report each binary and each skip reason.** `board-run` writes a table of every selected binary with its passed, failed, ignored and skipped-at-run-time counts to the step summary, raises the same skip warnings as `test-report`, and with the new `logs-artifact` input uploads the test logs; `rust-full.yml` uploads them as `test-logs-<board>`. The new `title` and `skip-marker` inputs name the board and set the text that precedes a skip reason.
+- **The Lane setup job says why a lane is skipped.** `rust-full.yml`'s Lane setup step summary lists the Linux, aarch64, macOS, Windows, CUDA and board lanes and the nightly-only steps, with the runner each one uses or the input or trigger that skipped it.
+
+### Changed
+
+- **A board binary that runs no tests fails the board job.** `board-min-tests` counts tests across every binary, so a binary whose filter matched nothing, or whose tests are all `#[ignore]`d, passed unnoticed. `board-run` now fails such a binary by name. Remove it from `board-binaries` or fix its filter.
+
 ### Fixed
 
 - **`review-gate` no longer shows a cancelled run as a failed check.** One push, a review and a reply often start the caller at the same moment, and `templates/review-gate.yml`'s concurrency group cancelled all but one of those runs. GitHub reports a cancelled run as the check's result, so the pull request showed a failed `review-gate` while another run had passed. The template no longer has a concurrency group: every run completes and checks the pull request as it stands when it finishes. Remove the `concurrency` block from an existing caller to pick this up.
