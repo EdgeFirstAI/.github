@@ -10,8 +10,11 @@ files and directories given, and sorts what it finds into:
   printed (JUnit ``system-out``/``system-err`` or a log), a pytest skip
   (JUnit ``<skipped type="pytest.skip">``, or a ``SKIPPED [N] file:line:
   reason`` line from ``pytest -rs``);
-- tests ignored by declaration: a libtest ``test <name> ... ignored[, reason]``
-  line, the skipped count of a nextest ``Summary`` line, a pytest xfail;
+- tests not run: a libtest ``test <name> ... ignored[, reason]`` line, a
+  pytest xfail, a nextest JUnit ``<skipped message="Skipped: test <reason>">``
+  (ignored, or filtered out with its filter named), and the part of a nextest
+  ``Summary`` skipped count, which mixes ignored and filtered-out tests, that
+  the JUnit reports do not name;
 - other ``WARNING: <message>`` lines.
 
 It writes a markdown report to stdout and, under GitHub Actions, to the step
@@ -40,6 +43,8 @@ SKIP_MARKER = os.environ.get("TEST_REPORT_SKIP_MARKER") or "WARNING: SKIPPED: "
 WARNING = re.compile(r"WARNING: (.+)")
 LIBTEST_IGNORED = re.compile(r"^test (\S+) \.\.\. ignored(?:, (.*))?$")
 NEXTEST_SUMMARY = re.compile(r"^\s*Summary \[.*\] .*?(\d+) skipped")
+NEXTEST_NOT_RUN = "Skipped: test "
+NEXTEST_IGNORED = "does not match the run-ignored option"
 PYTEST_SKIPPED = re.compile(r"^SKIPPED \[(\d+)\] (\S+?:\d+): (.*)$")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 SKIP_CAP = 10
@@ -62,7 +67,8 @@ class Report:
         self._warnings = {"junit": Counter(), "log": Counter()}
         self.skipped_tests = defaultdict(list)
         self.ignored = Counter()
-        self.ignored_unnamed = 0
+        self.nextest_summary = 0
+        self.nextest_named = 0
         self.sources = 0
 
     @property
@@ -72,6 +78,13 @@ class Report:
     @property
     def warnings(self):
         return merged(self._warnings)
+
+    @property
+    def not_run_unnamed(self):
+        return max(0, self.nextest_summary - self.nextest_named)
+
+    def not_run(self):
+        return sum(self.ignored.values()) + self.not_run_unnamed
 
     def skip(self, reason, test=None, count=1, kind="log"):
         reason = reason.strip()[:REASON_WIDTH] or "(no reason given)"
@@ -103,7 +116,7 @@ class Report:
                 continue
             m = NEXTEST_SUMMARY.match(line)
             if m:
-                self.ignored_unnamed += int(m.group(1))
+                self.nextest_summary += int(m.group(1))
                 continue
             m = PYTEST_SKIPPED.match(line)
             if m:
@@ -120,7 +133,11 @@ class Report:
                 if child.tag == "skipped":
                     kind = child.get("type") or ""
                     reason = child.get("message") or (child.text or "")
-                    if "xfail" in kind:
+                    if reason.startswith(NEXTEST_NOT_RUN):
+                        why = reason[len(NEXTEST_NOT_RUN):].strip()
+                        self.nextest_named += 1
+                        self.ignore("ignored" if why == NEXTEST_IGNORED else f"filtered out: test {why}")
+                    elif "xfail" in kind:
                         self.ignore(f"xfail: {reason}")
                     else:
                         self.skip(reason, name, kind="junit")
@@ -153,25 +170,25 @@ def markdown(report, title, paths):
     if not report.sources:
         return f"{heading}\n\nNo test report found in: {', '.join(paths) or '(none given)'}.\n"
     skipped = sum(report.skipped.values())
-    ignored = sum(report.ignored.values()) + report.ignored_unnamed
+    not_run = report.not_run()
     warned = sum(report.warnings.values())
     lines = [
         heading,
         "",
         f"{skipped} skipped at run time ({len(report.skipped)} distinct reasons), "
-        f"{ignored} ignored by declaration, {warned} other warnings.",
+        f"{not_run} not run (ignored or filtered out), {warned} other warnings.",
     ]
     if report.skipped:
         lines += ["", "#### Skipped at run time", "", "| Count | Reason | Tests |", "|---:|---|---|"]
         for reason, n in report.skipped.most_common():
             tests = ", ".join(f"`{t}`" for t in report.skipped_tests.get(reason, []))
             lines.append(f"| {n} | {cell(reason)} | {cell(tests)} |")
-    if report.ignored or report.ignored_unnamed:
-        lines += ["", "#### Ignored by declaration", "", "| Count | Reason |", "|---:|---|"]
+    if not_run:
+        lines += ["", "#### Not run", "", "| Count | Reason |", "|---:|---|"]
         for reason, n in report.ignored.most_common():
             lines.append(f"| {n} | {cell(reason)} |")
-        if report.ignored_unnamed:
-            lines.append(f"| {report.ignored_unnamed} | (counted by nextest; run with `--run-ignored only` to list) |")
+        if report.not_run_unnamed:
+            lines.append(f"| {report.not_run_unnamed} | ignored or filtered out (nextest summary) |")
     if report.warnings:
         lines += ["", "#### Other warnings", "", "| Count | Warning |", "|---:|---|"]
         for message, n in report.warnings.most_common():
@@ -207,10 +224,10 @@ def annotations(report, title, paths):
     if rest > 0:
         out.append(f"::warning title={escape(label + 'test warnings', True)}::"
                    f"{rest} more distinct warnings in the step summary")
-    ignored = sum(report.ignored.values()) + report.ignored_unnamed
-    if ignored:
-        out.append(f"::notice title={escape(label + 'tests ignored', True)}::"
-                   f"{ignored} tests ignored by declaration; reasons in the step summary")
+    not_run = report.not_run()
+    if not_run:
+        out.append(f"::notice title={escape(label + 'tests not run', True)}::"
+                   f"{not_run} tests not run (ignored or filtered out); reasons in the step summary")
     return out
 
 
@@ -240,6 +257,12 @@ def _self_test():
             "\x1b[32;1m     Summary\x1b[0m [ 1.0s] 3 tests run: 3 passed, 4 skipped\n"
             "SKIPPED [2] tests/test_t.py:9: no heap\n")
         (tmp / "broken.xml").write_text("<testsuites>")
+        (tmp / "nextest.xml").write_text(
+            '<testsuites><testsuite name="crate">'
+            '<testcase classname="crate" name="i"><skipped message="Skipped: test does not match the run-ignored option"/></testcase>'
+            '<testcase classname="crate" name="f"><skipped message="Skipped: test does not match the provided expression filters"/></testcase>'
+            '</testsuite></testsuites>')
+        (tmp / "nextest.log").write_text("     Summary [ 1.0s] 3 tests run: 3 passed, 3 skipped\n")
         (tmp / "same-run.log").write_text(
             "WARNING: SKIPPED: no DMA heap\nWARNING: SKIPPED: no DMA heap\nWARNING: slow path\n")
         (tmp / "other-run.log").write_text(
@@ -249,7 +272,7 @@ def _self_test():
         check("junit runtime skip counts per line", r.skipped["no DMA heap"], 2)
         check("junit skip lists the test once", r.skipped_tests["no DMA heap"], ["crate::bin::a"])
         check("pytest skip", r.skipped["no GPU"], 1)
-        check("xfail is ignored by declaration", r.ignored["xfail: known"], 1)
+        check("xfail is not run", r.ignored["xfail: known"], 1)
         check("other warning", r.warnings["slow path"], 1)
         r = Report()
         r.read(str(tmp / "junit.xml"))
@@ -265,8 +288,17 @@ def _self_test():
         check("log runtime skip", r.skipped["no G2D"], 1)
         check("libtest ignore reason", r.ignored["slow"], 1)
         check("libtest ignore without reason", r.ignored["(no reason given)"], 1)
-        check("nextest summary skipped count", r.ignored_unnamed, 4)
+        check("nextest summary skipped count", r.not_run_unnamed, 4)
         check("pytest -rs line", r.skipped["no heap"], 2)
+        r = Report()
+        r.read(str(tmp / "nextest.xml"))
+        r.read(str(tmp / "nextest.log"))
+        check("nextest ignored is not a run-time skip", sum(r.skipped.values()), 0)
+        check("nextest ignored", r.ignored["ignored"], 1)
+        check("nextest filtered out", r.ignored["filtered out: test does not match the provided expression filters"], 1)
+        check("summary counts only what JUnit does not name", r.not_run_unnamed, 1)
+        check("not run total", r.not_run(), 3)
+        check("not run raises no warning", any(a.startswith("::warning") for a in annotations(r, "", [])), False)
         r = Report()
         r.read(str(tmp / "broken.xml"))
         r.read(str(tmp / "missing"))

@@ -1,8 +1,8 @@
 name: Report skipped tests
 description: >
-  Lists the tests a run skipped at run time and why, the tests ignored by
-  declaration, and the `WARNING:` lines tests printed, from JUnit reports and
-  test logs. Writes a table to the step summary and raises one warning per
+  Lists the tests a run skipped at run time and why, the tests not run
+  (ignored, or filtered out by nextest), and the `WARNING:` lines tests
+  printed, from JUnit reports and test logs. Writes a table to the step summary and raises one warning per
   distinct skip reason. Never fails the job. Run it with `if: always()` after
   the test step.
 
