@@ -17,8 +17,9 @@ files and directories given, and sorts what it finds into:
 It writes a markdown report to stdout and, under GitHub Actions, to the step
 summary, with one warning annotation per distinct skip reason and per
 distinct warning (each capped), and a notice with the count of ignored tests.
-A run with no report to read gets a notice saying so. Pass a JUnit report or
-the log of the same run, not both, or the run is counted twice.
+A run with no report to read gets a notice saying so. When JUnit reports and
+logs both carry a skip reason or warning, its count is the larger of the two,
+so a log that repeats the JUnit output of the same run is not counted twice.
 
 Usage:
   test_report.py [--title TITLE] PATH [PATH ...]
@@ -47,18 +48,34 @@ REASON_WIDTH = 300
 EXAMPLES = 3
 
 
+def merged(by_kind):
+    out = Counter()
+    for counts in by_kind.values():
+        for key, n in counts.items():
+            out[key] = max(out[key], n)
+    return out
+
+
 class Report:
     def __init__(self):
-        self.skipped = Counter()
+        self._skipped = {"junit": Counter(), "log": Counter()}
+        self._warnings = {"junit": Counter(), "log": Counter()}
         self.skipped_tests = defaultdict(list)
         self.ignored = Counter()
         self.ignored_unnamed = 0
-        self.warnings = Counter()
         self.sources = 0
 
-    def skip(self, reason, test=None, count=1):
+    @property
+    def skipped(self):
+        return merged(self._skipped)
+
+    @property
+    def warnings(self):
+        return merged(self._warnings)
+
+    def skip(self, reason, test=None, count=1, kind="log"):
         reason = reason.strip()[:REASON_WIDTH] or "(no reason given)"
-        self.skipped[reason] += count
+        self._skipped[kind][reason] += count
         tests = self.skipped_tests[reason]
         if test and test not in tests and len(tests) < EXAMPLES:
             self.skipped_tests[reason].append(test)
@@ -67,15 +84,16 @@ class Report:
         self.ignored[(reason or "").strip()[:REASON_WIDTH] or "(no reason given)"] += 1
 
     def text(self, text, test=None):
+        kind = "log" if test is None else "junit"
         for line in text.splitlines():
             line = ANSI.sub("", line).rstrip("\r")
             at = line.find(SKIP_MARKER)
             if at >= 0:
-                self.skip(line[at + len(SKIP_MARKER):], test)
+                self.skip(line[at + len(SKIP_MARKER):], test, kind=kind)
                 continue
             m = WARNING.search(line)
             if m:
-                self.warnings[m.group(1).strip()[:REASON_WIDTH]] += 1
+                self._warnings[kind][m.group(1).strip()[:REASON_WIDTH]] += 1
                 continue
             if test is not None:
                 continue
@@ -105,7 +123,7 @@ class Report:
                     if "xfail" in kind:
                         self.ignore(f"xfail: {reason}")
                     else:
-                        self.skip(reason, name)
+                        self.skip(reason, name, kind="junit")
                 elif child.tag in ("system-out", "system-err") and child.text:
                     self.text(child.text, name)
         return True
@@ -222,6 +240,10 @@ def _self_test():
             "\x1b[32;1m     Summary\x1b[0m [ 1.0s] 3 tests run: 3 passed, 4 skipped\n"
             "SKIPPED [2] tests/test_t.py:9: no heap\n")
         (tmp / "broken.xml").write_text("<testsuites>")
+        (tmp / "same-run.log").write_text(
+            "WARNING: SKIPPED: no DMA heap\nWARNING: SKIPPED: no DMA heap\nWARNING: slow path\n")
+        (tmp / "other-run.log").write_text(
+            "WARNING: SKIPPED: no DMA heap\nWARNING: SKIPPED: no DMA heap\nWARNING: SKIPPED: no DMA heap\n")
         r = Report()
         r.read(str(tmp / "junit.xml"))
         check("junit runtime skip counts per line", r.skipped["no DMA heap"], 2)
@@ -229,6 +251,15 @@ def _self_test():
         check("pytest skip", r.skipped["no GPU"], 1)
         check("xfail is ignored by declaration", r.ignored["xfail: known"], 1)
         check("other warning", r.warnings["slow path"], 1)
+        r = Report()
+        r.read(str(tmp / "junit.xml"))
+        r.read(str(tmp / "same-run.log"))
+        check("a log repeating JUnit is not counted twice", r.skipped["no DMA heap"], 2)
+        check("a warning in both is not counted twice", r.warnings["slow path"], 1)
+        r = Report()
+        r.read(str(tmp / "junit.xml"))
+        r.read(str(tmp / "other-run.log"))
+        check("the larger count of JUnit and logs wins", r.skipped["no DMA heap"], 3)
         r = Report()
         r.read(str(tmp / "board.txt"))
         check("log runtime skip", r.skipped["no G2D"], 1)

@@ -56,7 +56,10 @@ inputs:
   skip-marker:
     description: >-
       Text a test prints before its skip reason. Each distinct reason becomes a
-      warning annotation and a row of the step summary.
+      warning annotation and a row of the step summary. A Rust test writes it
+      to `std::io::stderr()` directly: libtest hides `eprintln!` output of a
+      passing test. In nextest mode the step sets `NEXTEST_SUCCESS_OUTPUT` to
+      `final`, unless the job sets it, so passing tests' output reaches the log.
     required: false
     default: "WARNING: SKIPPED: "
   logs-artifact:
@@ -317,6 +320,7 @@ runs:
         set -euo pipefail
         mkdir -p "$PROFRAW_DIR" "$TMPDIR" "$RESULTS_DIR"
         exec > >(tee "$RESULTS_DIR/board.log") 2>&1
+        export NEXTEST_SUCCESS_OUTPUT="${NEXTEST_SUCCESS_OUTPUT:-final}"
         # nextest will not extract into a populated directory, and the
         # cleanup below only runs after a job that got that far.
         rm -rf "$EXTRACT_DIR"

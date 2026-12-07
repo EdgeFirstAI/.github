@@ -225,8 +225,12 @@ def lane_summary(env, result):
         else:
             detail = "`boards` is empty"
         rows.append(("Boards", False, detail))
-    nightly = str(result["do_nightly"]).lower() == "true"
-    rows.append(("Nightly-only steps", nightly, "" if nightly else "`nightly: false`"))
+    if str(result["do_nightly"]).lower() != "true":
+        rows.append(("Feature combinations", False, "`nightly: false`"))
+    elif not (env.get("HACK_ARGS") or "").strip():
+        rows.append(("Feature combinations", False, "`hack-args` is empty"))
+    else:
+        rows.append(("Feature combinations", True, _runner(result["linux"])))
     return rows
 
 
@@ -468,7 +472,11 @@ def _self_test() -> int:
     check("summary fork boards reason", "fork" in why(fork, "Boards")[1], True)
     check("summary fork gpu reason",
           "fork" in why({**fork, "LANES": "all,gpu", "GPU_ARGS": "-x"}, "CUDA GPU")[1], True)
-    check("summary nightly off", why(base, "Nightly-only steps"), (False, "`nightly: false`"))
+    check("summary nightly off", why(base, "Feature combinations"), (False, "`nightly: false`"))
+    nightly = dict(base, NIGHTLY="true")
+    check("summary hack-args empty", why(nightly, "Feature combinations"), (False, "`hack-args` is empty"))
+    hack = dict(nightly, HACK_ARGS="--each-feature")
+    check("summary hack-args set", why(hack, "Feature combinations")[0], True)
     check("summary table marks skips",
           "| macOS | **skipped** |" in summary_markdown(lane_summary(
               {**base, "SKIP_MAC": "true"}, resolve({**base, "SKIP_MAC": "true"}))), True)

@@ -17,7 +17,10 @@ inputs:
     description: Lane name shown in the summary heading and annotation titles.
     default: ""
   skip-marker:
-    description: Text a test prints before its skip reason.
+    description: >-
+      Text a test prints before its skip reason. A Rust test writes it to
+      `std::io::stderr()` directly; libtest hides `eprintln!` output of a
+      passing test.
     default: "WARNING: SKIPPED: "
 
 runs:
@@ -31,11 +34,18 @@ runs:
         TEST_REPORT_SKIP_MARKER: ${{ inputs.skip-marker }}
       run: |
         set -euo pipefail
-        mapfile -t paths < <(printf '%s\n' "$PATHS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$' || true)
+        paths=()
+        while IFS= read -r line; do
+          line="${line#"${line%%[![:space:]]*}"}"
+          line="${line%"${line##*[![:space:]]}"}"
+          if [[ -n "$line" ]]; then
+            paths+=("$line")
+          fi
+        done <<< "$PATHS"
         py=python3
         command -v "$py" >/dev/null 2>&1 || py=python
         if ! command -v "$py" >/dev/null 2>&1; then
           echo "::notice title=${TITLE:+$TITLE%3A }skipped tests not reported::no Python on this runner"
           exit 0
         fi
-        "$py" "$GITHUB_ACTION_PATH/../../scripts/test_report.py" --title "$TITLE" "${paths[@]}" || true
+        "$py" "$GITHUB_ACTION_PATH/../../scripts/test_report.py" --title "$TITLE" ${paths[@]+"${paths[@]}"} || true

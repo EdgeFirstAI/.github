@@ -212,6 +212,7 @@ jobs:
           skip-macos: ${{ inputs.skip-macos }}
           skip-windows: ${{ inputs.skip-windows }}
           nightly: ${{ inputs.nightly }}
+          hack-args: ${{ inputs.hack-args }}
           gpu-args: ${{ inputs.gpu-args }}
 
   linux:
