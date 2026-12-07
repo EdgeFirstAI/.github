@@ -1,0 +1,41 @@
+name: Report skipped tests
+description: >
+  Lists the tests a run skipped at run time and why, the tests ignored by
+  declaration, and the `WARNING:` lines tests printed, from JUnit reports and
+  test logs. Writes a table to the step summary and raises one warning per
+  distinct skip reason. Never fails the job. Run it with `if: always()` after
+  the test step.
+
+inputs:
+  paths:
+    description: >-
+      Newline-separated files or directories to read. `*.xml` is read as
+      JUnit, anything else as a test log. Missing paths are ignored; when
+      none holds a report, the step raises a notice saying so.
+    required: true
+  title:
+    description: Lane name shown in the summary heading and annotation titles.
+    default: ""
+  skip-marker:
+    description: Text a test prints before its skip reason.
+    default: "WARNING: SKIPPED: "
+
+runs:
+  using: composite
+  steps:
+    - name: Report skipped tests
+      shell: bash
+      env:
+        PATHS: ${{ inputs.paths }}
+        TITLE: ${{ inputs.title }}
+        TEST_REPORT_SKIP_MARKER: ${{ inputs.skip-marker }}
+      run: |
+        set -euo pipefail
+        mapfile -t paths < <(printf '%s\n' "$PATHS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$' || true)
+        py=python3
+        command -v "$py" >/dev/null 2>&1 || py=python
+        if ! command -v "$py" >/dev/null 2>&1; then
+          echo "::notice title=${TITLE:+$TITLE%3A }skipped tests not reported::no Python on this runner"
+          exit 0
+        fi
+        "$py" "$GITHUB_ACTION_PATH/../../scripts/test_report.py" --title "$TITLE" "${paths[@]}" || true

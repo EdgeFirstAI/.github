@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright 2026 Au-Zone Technologies
+# SPDX-License-Identifier: Apache-2.0
+"""List the tests a run skipped, with their reasons.
+
+Reads JUnit reports (``*.xml``) and test logs (any other file), from the
+files and directories given, and sorts what it finds into:
+
+- tests skipped at run time: a ``WARNING: SKIPPED: <reason>`` line a test
+  printed (JUnit ``system-out``/``system-err`` or a log), a pytest skip
+  (JUnit ``<skipped type="pytest.skip">``, or a ``SKIPPED [N] file:line:
+  reason`` line from ``pytest -rs``);
+- tests ignored by declaration: a libtest ``test <name> ... ignored[, reason]``
+  line, the skipped count of a nextest ``Summary`` line, a pytest xfail;
+- other ``WARNING: <message>`` lines.
+
+It writes a markdown report to stdout and, under GitHub Actions, to the step
+summary, with one warning annotation per distinct skip reason and per
+distinct warning (each capped), and a notice with the count of ignored tests.
+A run with no report to read gets a notice saying so. Pass a JUnit report or
+the log of the same run, not both, or the run is counted twice.
+
+Usage:
+  test_report.py [--title TITLE] PATH [PATH ...]
+  test_report.py --self-test
+
+The exit status is always 0.
+"""
+
+import argparse
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+from collections import Counter, defaultdict
+from pathlib import Path
+
+SKIP_MARKER = os.environ.get("TEST_REPORT_SKIP_MARKER") or "WARNING: SKIPPED: "
+WARNING = re.compile(r"WARNING: (.+)")
+LIBTEST_IGNORED = re.compile(r"^test (\S+) \.\.\. ignored(?:, (.*))?$")
+NEXTEST_SUMMARY = re.compile(r"^\s*Summary \[.*\] .*?(\d+) skipped")
+PYTEST_SKIPPED = re.compile(r"^SKIPPED \[(\d+)\] (\S+?:\d+): (.*)$")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+SKIP_CAP = 10
+WARNING_CAP = 5
+REASON_WIDTH = 300
+EXAMPLES = 3
+
+
+class Report:
+    def __init__(self):
+        self.skipped = Counter()
+        self.skipped_tests = defaultdict(list)
+        self.ignored = Counter()
+        self.ignored_unnamed = 0
+        self.warnings = Counter()
+        self.sources = 0
+
+    def skip(self, reason, test=None, count=1):
+        reason = reason.strip()[:REASON_WIDTH] or "(no reason given)"
+        self.skipped[reason] += count
+        tests = self.skipped_tests[reason]
+        if test and test not in tests and len(tests) < EXAMPLES:
+            self.skipped_tests[reason].append(test)
+
+    def ignore(self, reason):
+        self.ignored[(reason or "").strip()[:REASON_WIDTH] or "(no reason given)"] += 1
+
+    def text(self, text, test=None):
+        for line in text.splitlines():
+            line = ANSI.sub("", line).rstrip("\r")
+            at = line.find(SKIP_MARKER)
+            if at >= 0:
+                self.skip(line[at + len(SKIP_MARKER):], test)
+                continue
+            m = WARNING.search(line)
+            if m:
+                self.warnings[m.group(1).strip()[:REASON_WIDTH]] += 1
+                continue
+            if test is not None:
+                continue
+            m = LIBTEST_IGNORED.match(line)
+            if m:
+                self.ignore(m.group(2))
+                continue
+            m = NEXTEST_SUMMARY.match(line)
+            if m:
+                self.ignored_unnamed += int(m.group(1))
+                continue
+            m = PYTEST_SKIPPED.match(line)
+            if m:
+                self.skip(m.group(3), m.group(2), int(m.group(1)))
+
+    def junit(self, path):
+        try:
+            root = ET.parse(path).getroot()
+        except (ET.ParseError, OSError):
+            return False
+        for case in root.iter("testcase"):
+            name = "::".join(p for p in (case.get("classname"), case.get("name")) if p)
+            for child in case:
+                if child.tag == "skipped":
+                    kind = child.get("type") or ""
+                    reason = child.get("message") or (child.text or "")
+                    if "xfail" in kind:
+                        self.ignore(f"xfail: {reason}")
+                    else:
+                        self.skip(reason, name)
+                elif child.tag in ("system-out", "system-err") and child.text:
+                    self.text(child.text, name)
+        return True
+
+    def read(self, arg):
+        base = Path(arg)
+        if base.is_dir():
+            files = sorted(p for p in base.rglob("*") if p.is_file())
+        elif base.is_file():
+            files = [base]
+        else:
+            files = []
+        for f in files:
+            if f.suffix == ".xml":
+                self.sources += self.junit(f)
+            else:
+                self.text(f.read_text(errors="replace"))
+                self.sources += 1
+
+
+def cell(text):
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def markdown(report, title, paths):
+    heading = f"### Skipped tests: {title}" if title else "### Skipped tests"
+    if not report.sources:
+        return f"{heading}\n\nNo test report found in: {', '.join(paths) or '(none given)'}.\n"
+    skipped = sum(report.skipped.values())
+    ignored = sum(report.ignored.values()) + report.ignored_unnamed
+    warned = sum(report.warnings.values())
+    lines = [
+        heading,
+        "",
+        f"{skipped} skipped at run time ({len(report.skipped)} distinct reasons), "
+        f"{ignored} ignored by declaration, {warned} other warnings.",
+    ]
+    if report.skipped:
+        lines += ["", "#### Skipped at run time", "", "| Count | Reason | Tests |", "|---:|---|---|"]
+        for reason, n in report.skipped.most_common():
+            tests = ", ".join(f"`{t}`" for t in report.skipped_tests.get(reason, []))
+            lines.append(f"| {n} | {cell(reason)} | {cell(tests)} |")
+    if report.ignored or report.ignored_unnamed:
+        lines += ["", "#### Ignored by declaration", "", "| Count | Reason |", "|---:|---|"]
+        for reason, n in report.ignored.most_common():
+            lines.append(f"| {n} | {cell(reason)} |")
+        if report.ignored_unnamed:
+            lines.append(f"| {report.ignored_unnamed} | (counted by nextest; run with `--run-ignored only` to list) |")
+    if report.warnings:
+        lines += ["", "#### Other warnings", "", "| Count | Warning |", "|---:|---|"]
+        for message, n in report.warnings.most_common():
+            lines.append(f"| {n} | {cell(message)} |")
+    return "\n".join(lines) + "\n"
+
+
+def escape(value, prop=False):
+    value = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if prop:
+        value = value.replace(":", "%3A").replace(",", "%2C")
+    return value
+
+
+def annotations(report, title, paths):
+    label = f"{title}: " if title else ""
+    if not report.sources:
+        where = ", ".join(paths) or "(none given)"
+        return [f"::notice title={escape(label + 'no test report', True)}::"
+                f"{escape(f'No test report found in {where}; skipped tests cannot be listed.')}"]
+    out = []
+    for reason, n in report.skipped.most_common(SKIP_CAP):
+        suffix = f" (x{n})" if n > 1 else ""
+        out.append(f"::warning title={escape(label + 'test skipped', True)}::{escape(reason + suffix)}")
+    rest = len(report.skipped) - SKIP_CAP
+    if rest > 0:
+        out.append(f"::warning title={escape(label + 'tests skipped', True)}::"
+                   f"{rest} more distinct skip reasons in the step summary")
+    for message, n in report.warnings.most_common(WARNING_CAP):
+        suffix = f" (x{n})" if n > 1 else ""
+        out.append(f"::warning title={escape(label + 'test warning', True)}::{escape(message + suffix)}")
+    rest = len(report.warnings) - WARNING_CAP
+    if rest > 0:
+        out.append(f"::warning title={escape(label + 'test warnings', True)}::"
+                   f"{rest} more distinct warnings in the step summary")
+    ignored = sum(report.ignored.values()) + report.ignored_unnamed
+    if ignored:
+        out.append(f"::notice title={escape(label + 'tests ignored', True)}::"
+                   f"{ignored} tests ignored by declaration; reasons in the step summary")
+    return out
+
+
+def _self_test():
+    import tempfile
+
+    failures = []
+
+    def check(label, got, want):
+        if got != want:
+            failures.append(f"{label}: got {got!r}, want {want!r}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "junit.xml").write_text(
+            '<testsuites><testsuite name="s">'
+            '<testcase classname="crate::bin" name="a"><system-err>'
+            'WARNING: SKIPPED: no DMA heap\nWARNING: SKIPPED: no DMA heap\nWARNING: slow path'
+            '</system-err></testcase>'
+            '<testcase classname="tests.t" name="b"><skipped type="pytest.skip" message="no GPU"/></testcase>'
+            '<testcase classname="tests.t" name="c"><skipped type="pytest.xfail" message="known"/></testcase>'
+            '</testsuite></testsuites>')
+        (tmp / "board.txt").write_text(
+            "WARNING: SKIPPED: no G2D\n"
+            "test x ... ignored, slow\n"
+            "test y ... ignored\n"
+            "\x1b[32;1m     Summary\x1b[0m [ 1.0s] 3 tests run: 3 passed, 4 skipped\n"
+            "SKIPPED [2] tests/test_t.py:9: no heap\n")
+        (tmp / "broken.xml").write_text("<testsuites>")
+        r = Report()
+        r.read(str(tmp / "junit.xml"))
+        check("junit runtime skip counts per line", r.skipped["no DMA heap"], 2)
+        check("junit skip lists the test once", r.skipped_tests["no DMA heap"], ["crate::bin::a"])
+        check("pytest skip", r.skipped["no GPU"], 1)
+        check("xfail is ignored by declaration", r.ignored["xfail: known"], 1)
+        check("other warning", r.warnings["slow path"], 1)
+        r = Report()
+        r.read(str(tmp / "board.txt"))
+        check("log runtime skip", r.skipped["no G2D"], 1)
+        check("libtest ignore reason", r.ignored["slow"], 1)
+        check("libtest ignore without reason", r.ignored["(no reason given)"], 1)
+        check("nextest summary skipped count", r.ignored_unnamed, 4)
+        check("pytest -rs line", r.skipped["no heap"], 2)
+        r = Report()
+        r.read(str(tmp / "broken.xml"))
+        r.read(str(tmp / "missing"))
+        check("unreadable reports are not sources", r.sources, 0)
+        check("no report says so", "No test report found" in markdown(r, "t", ["x"]), True)
+        check("no report raises a notice", annotations(r, "t", ["x"])[0].startswith("::notice"), True)
+    r = Report()
+    r.sources = 1
+    for i in range(SKIP_CAP + 3):
+        r.skip(f"reason {i}")
+    notes = annotations(r, "a:b", [])
+    check("skip annotations are capped", sum(n.startswith("::warning") for n in notes), SKIP_CAP + 1)
+    check("title properties are escaped", notes[0].startswith("::warning title=a%3Ab%3A test skipped::"), True)
+    check("pipes are escaped in cells", cell("a|b"), "a\\|b")
+    for f in failures:
+        print(f"FAIL {f}", file=sys.stderr)
+    print(f"test_report self-test: {len(failures)} failure(s)", file=sys.stderr)
+    return 1 if failures else 0
+
+
+def main(argv):
+    if "--self-test" in argv:
+        return _self_test()
+    parser = argparse.ArgumentParser(add_help=True)
+    parser.add_argument("--title", default="")
+    parser.add_argument("paths", nargs="*")
+    args = parser.parse_args(argv)
+    report = Report()
+    for path in args.paths:
+        report.read(path)
+    text = markdown(report, args.title, args.paths)
+    print(text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for line in annotations(report, args.title, args.paths):
+            print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

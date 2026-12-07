@@ -302,7 +302,19 @@ jobs:
           retention-days: 7
 
       - name: nextest
-        run: cargo nextest run ${{ inputs.nextest-args }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo nextest run ${{ inputs.nextest-args }} 2>&1 | tee "$RUNNER_TEMP/nextest-quick.log"
+
+      - name: Report skipped tests
+        if: always()
+        uses: $/.github/actions/test-report
+        with:
+          title: quick ${{ runner.os }}
+          paths: |
+            target/nextest
+            ${{ runner.temp }}/nextest-quick.log
 
       - name: Python bindings tests
         if: inputs.python-tests
