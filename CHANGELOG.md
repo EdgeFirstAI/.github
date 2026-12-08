@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.3.0] - 2026-12-08
+
 ### Added
 
 - **The `main` ruleset is in `.github/rulesets/main.json`.** The organisation ruleset on every repository's default branch (pull request with one approval, Copilot review, no force-push, no deletion; organisation and repository admins may bypass) existed only in the organisation settings. `apply.sh` now applies it with the others. The file matches the live ruleset, so applying it changes nothing.
@@ -642,6 +644,7 @@ Everything here is exercised by a real release: `EdgeFirstAI/ara2-rs` v0.18.0 wa
   precedence over `ci:hardware`. PyPI publish requires the reusable release
   job to succeed.
 
+[5.3.0]: https://github.com/EdgeFirstAI/.github/compare/v5.2.0...v5.3.0
 [5.2.0]: https://github.com/EdgeFirstAI/.github/compare/v5.1.1...v5.2.0
 [5.1.1]: https://github.com/EdgeFirstAI/.github/compare/v5.1.0...v5.1.1
 [5.1.0]: https://github.com/EdgeFirstAI/.github/compare/v5.0.0...v5.1.0
