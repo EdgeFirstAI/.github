@@ -31,6 +31,9 @@
 # .github/workflows/review-gate.yml, or merges to main and develop wait on a
 # check that never reports.
 #
+# main: the default branch of every repository: PR with one approval, Copilot
+# review, no force-push, no deletion; org admins and repository admins (role 5)
+# may bypass.
 # protect-main: reviews. Org admins may merge their own PRs without a human
 # approval (Copilot review is enough for them). Everyone else still needs a
 # review. protect-main-ci (main, and develop where it exists): ci-gate, no
@@ -54,7 +57,7 @@ gh api --method PUT "orgs/${ORG}/properties/schema/review_gate" \
   -f value_type=true_false \
   -f description='main and develop require Copilot review and a reply to every review comment' > /dev/null
 
-for spec in protect-main.json protect-main-ci.json protect-release-tags.json protect-review.json; do
+for spec in main.json protect-main.json protect-main-ci.json protect-release-tags.json protect-review.json; do
   name="${spec%.json}"
   existing="$(gh api "orgs/${ORG}/rulesets" --jq ".[] | select(.name==\"${name}\") | .id" | head -1 || true)"
   if [[ -n "$existing" ]]; then
