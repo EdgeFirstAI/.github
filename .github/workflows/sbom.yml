@@ -60,7 +60,7 @@ on:
         type: string
         default: sbom
       notice-check:
-        description: fail or warn when NOTICE does not name every SBOM component
+        description: fail or warn when NOTICE does not name every SBOM component; callers outside a release branch pass warn
         type: string
         default: fail
       retention-days:
