@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.4.0] - 2026-12-09
+
 ### Changed
 
 - **A NOTICE that misses a component fails only the release build.** Dependabot can't update NOTICE, so since 5.0.0 any Dependabot PR whose bump added or renamed a transitive component failed Quick at "Generate SBOM and check policy" until someone committed a regenerated NOTICE by hand. `sbom-tools` and `sbom.yml` take a new `notice-check` input, `fail` (the default) or `warn`. `rust-quick.yml`, `python-quick.yml`, `cmake-quick.yml` and `rust-full.yml` pass `warn`: the step passes, raises a "NOTICE out of date" warning and uploads the NOTICE the SBOM calls for as `<upload-name>-notice`. `release-rust.yml` passes `fail`, so a release PR still fails until NOTICE names every component. A missing NOTICE, one without a copyright line and a licence policy violation still fail in every tier. A repository that calls `sbom.yml` directly keeps `fail` until it passes `notice-check: warn` from its pull request, push and schedule callers; its release caller keeps the default. `validate_notice.py` exits 3 when NOTICE is otherwise valid but misses components, and 1 as before for the other failures.
@@ -649,6 +651,7 @@ Everything here is exercised by a real release: `EdgeFirstAI/ara2-rs` v0.18.0 wa
   precedence over `ci:hardware`. PyPI publish requires the reusable release
   job to succeed.
 
+[5.4.0]: https://github.com/EdgeFirstAI/.github/compare/v5.3.0...v5.4.0
 [5.3.0]: https://github.com/EdgeFirstAI/.github/compare/v5.2.0...v5.3.0
 [5.2.0]: https://github.com/EdgeFirstAI/.github/compare/v5.1.1...v5.2.0
 [5.1.1]: https://github.com/EdgeFirstAI/.github/compare/v5.1.0...v5.1.1
