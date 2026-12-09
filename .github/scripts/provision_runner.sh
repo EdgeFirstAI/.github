@@ -98,7 +98,7 @@ RUNNER_GROUP="boards"
 # Known family prefixes and capability-suffix vocabulary from the org's
 # runner-label convention. These are category/taxonomy names, not specific
 # machines, so listing them here does not name any target.
-BOARD_FAMILIES=(imx8mp imx95 rpi5 rk3855 orin iq9075)
+BOARD_FAMILIES=(imx8mp imx95 rpi5 rk3855 orin iq9075 sl1680)
 CAPABILITY_SUFFIXES=(hailo8l ara240)
 
 # Derives labels for a board purely from its own name, one per line: the
@@ -223,6 +223,16 @@ if [[ "\$(id -u)" -eq 0 ]]; then
   export RUNNER_ALLOW_RUNASROOT=1
 fi
 
+# An OS image without ICU (Common Torizon OS) carries a copy in
+# ~/actions-runner-icu: config.sh's preflight finds it through
+# LD_LIBRARY_PATH, and the service runs in .NET invariant-globalization mode.
+ICU_DIR="\$HOME/actions-runner-icu"
+ICU_SHIM=0
+if [[ -d "\$ICU_DIR" ]]; then
+  ICU_SHIM=1
+  export LD_LIBRARY_PATH="\$ICU_DIR\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+fi
+
 ./config.sh --url "https://github.com/${ORG}" --token "$TOKEN" \
   --name "$runner_name" --runnergroup "$RUNNER_GROUP" --work _work --unattended --replace
 
@@ -240,14 +250,23 @@ fi
 # User=root. A non-root login has no such ambiguity to avoid, but still
 # needs sudo since svc.sh itself refuses to self-elevate.
 if [[ "\$RUNAS_ROOT" -eq 1 ]]; then
+  SUDO=""
   ./svc.sh install root
-  ./svc.sh start
-  ./svc.sh status
 else
+  SUDO="sudo"
   sudo ./svc.sh install
-  sudo ./svc.sh start
-  sudo ./svc.sh status
 fi
+
+if [[ "\$ICU_SHIM" -eq 1 ]]; then
+  DROPIN_DIR="/etc/systemd/system/\$(cat .service).d"
+  \$SUDO mkdir -p "\$DROPIN_DIR"
+  printf '[Service]\\nEnvironment=DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1\\n' \\
+    | \$SUDO tee "\$DROPIN_DIR/icu.conf" >/dev/null
+  \$SUDO systemctl daemon-reload
+fi
+
+\$SUDO ./svc.sh start
+\$SUDO ./svc.sh status
 REMOTE
   then
     echo "    provisioned and service started; applying labels"
