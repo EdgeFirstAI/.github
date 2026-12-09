@@ -59,6 +59,10 @@ on:
       upload-name:
         type: string
         default: sbom
+      notice-check:
+        description: fail or warn when NOTICE does not name every SBOM component
+        type: string
+        default: fail
       retention-days:
         description: Artifact retention; empty keeps the per-mode default (full 7, dependency 1)
         type: string
@@ -192,3 +196,4 @@ jobs:
           python-version: ${{ inputs.python-version }}
           upload-name: ${{ inputs.upload-name }}
           retention-days: ${{ inputs.retention-days }}
+          notice-check: ${{ inputs.notice-check }}

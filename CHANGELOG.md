@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A NOTICE that misses a component fails only the release build.** Dependabot can't update NOTICE, so since 5.0.0 any Dependabot PR whose bump added or renamed a transitive component failed Quick at "Generate SBOM and check policy" until someone committed a regenerated NOTICE by hand. `sbom-tools` and `sbom.yml` take a new `notice-check` input, `fail` (the default) or `warn`. `rust-quick.yml`, `python-quick.yml`, `cmake-quick.yml` and `rust-full.yml` pass `warn`: the step passes, raises a "NOTICE out of date" warning and uploads the NOTICE the SBOM calls for as `<upload-name>-notice`. `release-rust.yml` passes `fail`, so a release PR still fails until NOTICE names every component. A missing NOTICE, one without a copyright line and a licence policy violation still fail in every tier. `validate_notice.py` exits 3 when NOTICE is otherwise valid but misses components, and 1 as before for the other failures.
+- **`copilot-instructions.md` says to fold Dependabot PRs into one dependency update PR** and regenerate NOTICE there.
+
 ## [5.3.0] - 2026-12-08
 
 ### Added

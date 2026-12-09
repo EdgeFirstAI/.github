@@ -66,8 +66,8 @@ jobs:
       - name: Test
         run: ctest --test-dir ${{ inputs.build-dir }} ${{ inputs.ctest-args }}
 
-      # NOTICE is required on Quick. C/C++ dependency graphs have no fast
-      # CycloneDX generator; those are enforced by Full scancode.
+      # C/C++ dependency graphs have no fast CycloneDX generator; those are
+      # enforced by Full scancode.
       - name: NOTICE and dependency license policy
         uses: $/.github/actions/sbom-tools
         with:
@@ -75,3 +75,4 @@ jobs:
           project-name: ${{ inputs.project-name }}
           version-file: VERSION
           upload-name: sbom-dependency
+          notice-check: warn
