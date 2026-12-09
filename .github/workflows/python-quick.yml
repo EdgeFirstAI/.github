@@ -123,3 +123,4 @@ jobs:
           project-name: ${{ inputs.project-name }}
           version-file: pyproject.toml
           upload-name: sbom-dependency
+          notice-check: warn

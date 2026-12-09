@@ -1010,6 +1010,7 @@ jobs:
       mode: full
       project-name: ${{ inputs.project-name }}
       timeout-minutes: 20
+      notice-check: warn
 
   nightly-extra:
     name: Feature combinations

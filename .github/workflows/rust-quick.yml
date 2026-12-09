@@ -339,3 +339,4 @@ jobs:
           mode: dependency
           project-name: ${{ inputs.project-name }}
           upload-name: sbom-dependency
+          notice-check: warn

@@ -19,6 +19,10 @@
 #   SBOM_MODE             dependency | full (default: dependency)
 #   OUTPUT_DIR            default: sbom
 #   NOTICE_FILE           default: NOTICE
+#   NOTICE_CHECK          fail | warn: what a NOTICE that does not name every
+#                         component does; warn prints a GitHub warning and
+#                         exits 0 (default: fail). A missing or malformed
+#                         NOTICE fails in both.
 #   SCRIPT_DIR            directory containing the sibling Python policy scripts
 #   LICENSE_APPROVALS_FILE  proprietary component approvals (default:
 #                         .github/license-approvals.json when present)
@@ -37,7 +41,16 @@ SOURCE_DIRS="${SOURCE_DIRS:-src tests}"
 SBOM_MODE="${SBOM_MODE:-dependency}"
 OUTPUT_DIR="${OUTPUT_DIR:-sbom}"
 NOTICE_FILE="${NOTICE_FILE:-NOTICE}"
+NOTICE_CHECK="${NOTICE_CHECK:-fail}"
 SCRIPT_DIR="${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+
+case "$NOTICE_CHECK" in
+  fail|warn) ;;
+  *)
+    echo "error: NOTICE_CHECK must be fail or warn, not '${NOTICE_CHECK}'" >&2
+    exit 1
+    ;;
+esac
 
 mkdir -p "$OUTPUT_DIR"
 
@@ -513,9 +526,21 @@ PROPOSED_NOTICE="${OUTPUT_DIR}/NOTICE"
 python3 "$SCRIPT_DIR/generate_notice.py" "$MERGED_SBOM" --notice "$NOTICE_FILE" --output "$PROPOSED_NOTICE"
 
 python3 "$SCRIPT_DIR/check_license_policy.py" "$MERGED_SBOM"
-if ! python3 "$SCRIPT_DIR/validate_notice.py" "$MERGED_SBOM" --notice "$NOTICE_FILE"; then
-  echo "A NOTICE naming every component is at ${PROPOSED_NOTICE} (in CI, the" \
-       "<upload-name>-notice artifact); review it and commit it as ${NOTICE_FILE}." >&2
+notice_status=0
+python3 "$SCRIPT_DIR/validate_notice.py" "$MERGED_SBOM" --notice "$NOTICE_FILE" || notice_status=$?
+notice_hint="A NOTICE naming every component is at ${PROPOSED_NOTICE} (in CI, the <upload-name>-notice artifact); review it and commit it as ${NOTICE_FILE}."
+if [[ "$notice_status" -eq 3 ]]; then
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "notice-stale=true" >> "$GITHUB_OUTPUT"
+  fi
+  if [[ "$NOTICE_CHECK" == warn ]]; then
+    echo "::warning title=NOTICE out of date::${NOTICE_FILE} does not name every SBOM component. The release build fails until it does. ${notice_hint}"
+  else
+    echo "$notice_hint" >&2
+    exit 1
+  fi
+elif [[ "$notice_status" -ne 0 ]]; then
+  echo "$notice_hint" >&2
   exit 1
 fi
 

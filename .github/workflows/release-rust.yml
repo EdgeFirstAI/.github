@@ -398,6 +398,7 @@ jobs:
       pre-command: ${{ inputs.sbom-pre-command }}
       pre-command-role: ${{ inputs.sbom-pre-command-role }}
       upload-name: sbom
+      notice-check: fail
       # publish.yml requires this SBOM after the release PR merges, which is
       # human-paced. The 7-day CI default would expire a release held a week.
       retention-days: "30"
