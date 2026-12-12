@@ -9,8 +9,9 @@
 #     "video" and mode 0660 on each pipeline node that neither its own group
 #     nor other users can read and write, and re-triggers those nodes;
 #   - adds the user to every group that owns a pipeline node;
-#   - restarts the runner service when its groups changed and the runner is
-#     idle, because the service's processes keep the groups they started with;
+#   - restarts the runner service when its listener lacks one of the user's
+#     groups and the runner is idle; a busy runner is reported as
+#     RESTART_PENDING and restarted by a later run;
 #   - checks, as the runner user, that every pipeline node is readable and
 #     writable.
 #
@@ -21,8 +22,9 @@
 # user is root or has passwordless sudo. RUNNER_NAME is the runner's registered
 # name and defaults to SSH_ALIAS; GitHub is asked whether that runner is busy
 # before the service is restarted, which needs gh with admin:org scope. When
-# the answer is not "idle" the service is left running and the summary says
-# a restart is pending.
+# the answer is not "idle" the service is left running and the board reports
+# RESTART_PENDING. The script exits non-zero when any board does not report
+# OK, RUNS_AS_ROOT or DRY_RUN.
 
 set -euo pipefail
 
@@ -54,6 +56,16 @@ MAY_RESTART="$2"
 RULES_FILE=/etc/udev/rules.d/99-edgefirst-runner.rules
 
 if [[ "$(id -u)" -eq 0 ]]; then SUDO=(); else SUDO=(sudo -n); fi
+
+as_user() {
+  if [[ ${#SUDO[@]} -gt 0 ]]; then
+    sudo -n -u "$user" "$@"
+  elif command -v runuser >/dev/null 2>&1; then
+    runuser -u "$user" -- "$@"
+  else
+    su -s /bin/sh "$user" -c "$(printf '%q ' "$@")"
+  fi
+}
 
 unit="$(systemctl list-units --type=service --all --no-legend 'actions.runner.*' 2>/dev/null | awk '{print $1}' | head -1)"
 if [[ -z "$unit" ]]; then
@@ -165,23 +177,41 @@ for g in "${missing[@]}"; do
     echo "GROUP_NOT_ADDED $g"
   fi
 done
-if [[ ${#missing[@]} -gt 0 ]]; then
-  if [[ "$MAY_RESTART" -eq 1 ]]; then
-    "${SUDO[@]}" systemctl restart "$unit"
-    echo "RESTARTED $unit"
-  else
-    echo "RESTART_PENDING $unit"
+# The runner's processes keep the groups they started with; restart the
+# service when the listener lacks one of the user's groups.
+pending=0
+listener="$(pgrep -u "$user" -f Runner.Listener | head -1 || true)"
+if [[ -n "$listener" ]]; then
+  have=" $(awk '/^Groups:/{$1=""; print}' "/proc/$listener/status") "
+  stale=()
+  for gid in $(id -G "$user"); do
+    [[ "$have" == *" $gid "* ]] || stale+=("$gid")
+  done
+  if [[ ${#stale[@]} -gt 0 ]]; then
+    if [[ "$MAY_RESTART" -eq 1 ]]; then
+      "${SUDO[@]}" systemctl restart "$unit"
+      echo "RESTARTED $unit"
+    else
+      echo "RESTART_PENDING $unit (listener lacks gids ${stale[*]})"
+      pending=1
+    fi
   fi
 fi
 
 fail=0
 for n in "${nodes[@]}"; do
-  if ! sudo -n -u "$user" test -r "$n" -a -w "$n" 2>/dev/null; then
+  if ! as_user test -r "$n" -a -w "$n" 2>/dev/null; then
     echo "NO_ACCESS $n $(stat -c '%U:%G %a' "$n")"
     fail=1
   fi
 done
-if [[ "$fail" -eq 0 ]]; then echo "STATUS OK"; else echo "STATUS INCOMPLETE"; fi
+if [[ "$fail" -ne 0 ]]; then
+  echo "STATUS INCOMPLETE"
+elif [[ "$pending" -ne 0 ]]; then
+  echo "STATUS RESTART_PENDING"
+else
+  echo "STATUS OK"
+fi
 REMOTE
 
 runner_busy() {
@@ -211,9 +241,6 @@ for target in "${TARGETS[@]}"; do
     bash -s -- "$DRY_RUN" "$may_restart" <<<"$REMOTE_SCRIPT" 2>&1)" || true
   sed 's/^/    /' <<<"$out"
   RESULT[$target]="$(awk '/^STATUS /{s=$2} END{print s ? s : "FAILED"}' <<<"$out")"
-  if grep -q '^RESTART_PENDING ' <<<"$out"; then
-    RESULT[$target]+=" (runner service restart pending)"
-  fi
 done
 
 echo
@@ -221,3 +248,12 @@ echo "==> summary"
 for target in "${TARGETS[@]}"; do
   printf '    %-28s %s\n' "$target" "${RESULT[$target]}"
 done
+
+rc=0
+for target in "${TARGETS[@]}"; do
+  case "${RESULT[$target]}" in
+    OK|RUNS_AS_ROOT|DRY_RUN) ;;
+    *) rc=1 ;;
+  esac
+done
+exit "$rc"
