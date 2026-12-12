@@ -20,7 +20,7 @@ import datetime
 import json
 import os
 import sys
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from check_license_policy import (
     FIRST_PARTY_PROPERTY,
@@ -70,15 +70,20 @@ def notice_header(existing: Optional[str], project: str, year: int) -> str:
     return "\n".join(kept).rstrip() + "\n"
 
 
-def _component_lines(components: List[dict], indent: str) -> List[str]:
-    lines: List[str] = []
-    seen = set()
+def _component_rows(components: List[dict], indent: str) -> Dict[str, List[dict]]:
+    """Each component's row, in name order, with the components it bundles.
+
+    Components whose rows match, such as two versions under one licence,
+    share a row and their bundled components are merged.
+    """
+    rows: Dict[str, List[dict]] = {}
     for component in sorted(components, key=lambda c: (c.get("name") or "").lower()):
         name = component.get("name") or ""
         if is_first_party(component):
             # The repository's own package is not a third-party component; the
             # libraries it bundles are, listed where it would have been.
-            lines.extend(_component_lines(component.get("components") or [], indent))
+            for row, children in _component_rows(component.get("components") or [], indent).items():
+                rows.setdefault(row, []).extend(children)
             continue
         if not name:
             continue
@@ -91,10 +96,15 @@ def _component_lines(components: List[dict], indent: str) -> List[str]:
         elif rank == RANK_PROPRIETARY:
             note = "  (proprietary; approved in .github/license-approvals.json)"
         row = f"{(indent + name).ljust(NAME_COLUMN)}  {licence}{note}"
-        if row not in seen:
-            seen.add(row)
-            lines.append(row)
-        lines.extend(_component_lines(component.get("components") or [], indent + BUNDLED))
+        rows.setdefault(row, []).extend(component.get("components") or [])
+    return rows
+
+
+def _component_lines(components: List[dict], indent: str) -> List[str]:
+    lines: List[str] = []
+    for row, children in _component_rows(components, indent).items():
+        lines.append(row)
+        lines.extend(_component_lines(children, indent + BUNDLED))
     return lines
 
 
@@ -126,6 +136,13 @@ def run_self_test() -> int:
             {"name": "syn", "version": "3.0.1", "licenses": [{"expression": "MIT OR Apache-2.0"}]},
             {"name": "ring", "version": "0.16.0", "licenses": [{"expression": "ISC"}]},
             {"name": "ring", "version": "0.17.0", "licenses": [{"expression": "Apache-2.0 AND ISC"}]},
+            {"name": "scipy", "version": "1.0", "licenses": [{"expression": "MIT"}],
+             "components": [{"name": "libgfortran", "licenses": [{"expression": "MIT"}]}]},
+            {"name": "scipy", "version": "1.1", "licenses": [{"expression": "ISC"}],
+             "components": [{"name": "libopenblas", "licenses": [{"expression": "MIT"}]}]},
+            {"name": "scipy", "version": "1.2", "licenses": [{"expression": "MIT"}],
+             "components": [{"name": "libgfortran", "licenses": [{"expression": "MIT"}]},
+                            {"name": "libquadmath", "licenses": [{"expression": "MIT"}]}]},
             {"name": "numpy", "licenses": [{"license": {"name": "License :: OSI Approved :: BSD License"}},
                                            {"expression": "BSD-3-Clause"}],
              "components": [{"name": "libquadmath", "licenses": [{"license": {"name": "LGPL-2.1-or-later"}}],
@@ -157,6 +174,15 @@ def run_self_test() -> int:
         ("is stable when run again", render_notice(sbom, notice, 2026) == notice),
         ("lists versions with the same licence once", notice.count("\n    syn ") == 1),
         ("lists versions with different licences apart", notice.count("\n    ring ") == 2),
+        ("bundles each library once under versions that share a row",
+         notice.count("bundles libgfortran") == 1),
+        ("keeps a library only one version bundles under that version's row",
+         [line.split() for line in notice.splitlines()
+          if line.split()[:1] == ["scipy"] or line.split()[:2] in (
+              ["bundles", "libgfortran"], ["bundles", "libopenblas"])
+          or (line.split()[:2] == ["bundles", "libquadmath"] and line.split()[2] == "MIT")]
+         == [["scipy", "MIT"], ["bundles", "libgfortran", "MIT"], ["bundles", "libquadmath", "MIT"],
+             ["scipy", "ISC"], ["bundles", "libopenblas", "MIT"]]),
         ("leaves the repository's own package out", "probe-app-core" not in notice),
         ("lists what the repository's own package bundles",
          "\n    libvendored" in notice and "bundles libvendored" not in notice),
