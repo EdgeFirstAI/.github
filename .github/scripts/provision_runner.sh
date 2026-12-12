@@ -270,6 +270,10 @@ REMOTE
       done < <(board_labels "$runner_name")
       RESULT[$target]="OK"
     fi
+    echo "    granting the runner user access to the board's devices"
+    if ! "$(dirname "$0")/provision_board_access.sh" --org "$ORG" "$ssh_host=$runner_name"; then
+      RESULT[$target]+="_DEVICE_ACCESS_FAILED"
+    fi
   else
     echo "    FAILED -- see output above"
     RESULT[$target]="FAILED"
