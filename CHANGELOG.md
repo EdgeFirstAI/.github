@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`provision_board_access.sh` gives a board's runner user access to its devices.** On a board whose runner does not run as root, it writes `/etc/udev/rules.d/99-edgefirst-runner.rules`, which puts each camera, media, DMA heap, udmabuf, GPU, NPU, VPU or DSP node that neither its group nor other users can open into the `video` group with mode `0660`. It adds the runner user to every group that owns one of those nodes, restarts the runner service when the runner is idle, and checks every node as the runner user. `--dry-run` reports what it would change. `provision_runner.sh` runs it after registering a board.
+
 ## [5.4.0] - 2026-12-09
 
 ### Changed
