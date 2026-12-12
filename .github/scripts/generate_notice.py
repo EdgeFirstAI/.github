@@ -72,6 +72,7 @@ def notice_header(existing: Optional[str], project: str, year: int) -> str:
 
 def _component_lines(components: List[dict], indent: str) -> List[str]:
     lines: List[str] = []
+    seen = set()
     for component in sorted(components, key=lambda c: (c.get("name") or "").lower()):
         name = component.get("name") or ""
         if is_first_party(component):
@@ -89,7 +90,10 @@ def _component_lines(components: List[dict], indent: str) -> List[str]:
             note = "  (bundled shared library, loaded dynamically)"
         elif rank == RANK_PROPRIETARY:
             note = "  (proprietary; approved in .github/license-approvals.json)"
-        lines.append(f"{(indent + name).ljust(NAME_COLUMN)}  {licence}{note}")
+        row = f"{(indent + name).ljust(NAME_COLUMN)}  {licence}{note}"
+        if row not in seen:
+            seen.add(row)
+            lines.append(row)
         lines.extend(_component_lines(component.get("components") or [], indent + BUNDLED))
     return lines
 
@@ -118,6 +122,10 @@ def run_self_test() -> int:
         "metadata": {"component": {"name": "probe-app"}},
         "components": [
             {"name": "zlib-py", "licenses": [{"expression": "Zlib"}]},
+            {"name": "syn", "version": "2.0.1", "licenses": [{"expression": "MIT OR Apache-2.0"}]},
+            {"name": "syn", "version": "3.0.1", "licenses": [{"expression": "MIT OR Apache-2.0"}]},
+            {"name": "ring", "version": "0.16.0", "licenses": [{"expression": "ISC"}]},
+            {"name": "ring", "version": "0.17.0", "licenses": [{"expression": "Apache-2.0 AND ISC"}]},
             {"name": "numpy", "licenses": [{"license": {"name": "License :: OSI Approved :: BSD License"}},
                                            {"expression": "BSD-3-Clause"}],
              "components": [{"name": "libquadmath", "licenses": [{"license": {"name": "LGPL-2.1-or-later"}}],
@@ -147,6 +155,8 @@ def run_self_test() -> int:
         ("marks a proprietary component", "proprietary" in notice.split("Vendor-SDK")[1].splitlines()[0]),
         ("sorts by name, ignoring case", notice.index("numpy") < notice.index("Vendor-SDK") < notice.index("zlib-py")),
         ("is stable when run again", render_notice(sbom, notice, 2026) == notice),
+        ("lists versions with the same licence once", notice.count("\n    syn ") == 1),
+        ("lists versions with different licences apart", notice.count("\n    ring ") == 2),
         ("leaves the repository's own package out", "probe-app-core" not in notice),
         ("lists what the repository's own package bundles",
          "\n    libvendored" in notice and "bundles libvendored" not in notice),

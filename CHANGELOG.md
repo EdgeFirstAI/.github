@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The Rockchip board family is `rk3588`.** `provision_runner.sh` listed it as `rk3855`, so a runner named `rk3588-<board>` got no automatic labels.
+- **NOTICE lists a component once when its versions share a license.** A dependency graph can hold two versions of one package, such as `syn` 2 and 3. `generate_notice.py` wrote a row for each, and with no version column the rows read as duplicates. Rows with the same name and license are now written once; versions under different licenses keep a row each.
 
 ## [5.4.0] - 2026-12-09
 
