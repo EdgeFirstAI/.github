@@ -6,7 +6,7 @@ inputs:
     required: false
     default: ${{ github.token }}
   wait-seconds:
-    description: Seconds to wait for Copilot to review the head commit before checking
+    description: Most seconds to wait for a pending Copilot review of the head commit before checking
     required: false
     default: "0"
 runs:

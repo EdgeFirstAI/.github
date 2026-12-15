@@ -13,8 +13,6 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
   pull_request_review:
     types: [submitted, dismissed]
-  pull_request_review_comment:
-    types: [created, deleted]
   merge_group:
 
 permissions: {}

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Copilot reviews a PR once, when it leaves draft.** The `main` and `protect-review` rulesets no longer ask for a Copilot review on every push, and `rulesets/main.json` now states it. Ask for another with `gh pr edit <number> --add-reviewer @copilot`.
+- **`review-gate` waits only for a Copilot review that's on its way.** It used to wait up to `wait-seconds` on every push for Copilot to review the new head, and with no review coming that was 10 minutes per push. It now waits only while Copilot has a pending review request or hasn't reviewed the PR yet. Otherwise it checks once more after `POLL_SECONDS` and decides.
+- **`templates/review-gate.yml` no longer runs on `pull_request_review_comment`.** Each reply also fires `pull_request_review`, so every reply started two runs, and each Copilot comment started a run that sat waiting for approval. Remove the trigger from an existing caller to pick this up, along with the `concurrency` block if it still has one.
+
 ## [5.5.0] - 2026-12-15
 
 ### Added

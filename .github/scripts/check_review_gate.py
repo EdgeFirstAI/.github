@@ -14,8 +14,10 @@ Thread resolution is not checked here; the ruleset's conversation-resolution
 rule enforces it.
 
 With WAIT_SECONDS above zero, it first polls every POLL_SECONDS (default 30)
-until Copilot has reviewed the head commit or WAIT_SECONDS have passed, then
-checks as above.
+while Copilot has not reviewed the head commit and either has a pending review
+request or has not reviewed the pull request at all, for at most WAIT_SECONDS,
+then checks as above. When the first poll finds no review pending it polls once
+more before checking.
 
 Environment: GH_TOKEN (contents: read, pull-requests: read), GITHUB_REPOSITORY (owner/name),
 PR_NUMBER, and optionally WAIT_SECONDS, POLL_SECONDS, GITHUB_GRAPHQL_URL and
@@ -47,6 +49,9 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
       author { login }
       headRefOid
       labels(first: 100) { nodes { name } }
+      reviewRequests(first: 100) {
+        nodes { requestedReviewer { __typename ... on Bot { login } ... on User { login } } }
+      }
       reviews(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes { state authorAssociation author { __typename login } commit { oid } }
@@ -90,6 +95,22 @@ def login(author: dict | None) -> str:
 
 def copilot_reviewed_head(head: str, reviews: list[dict]) -> bool:
     return any(is_copilot(r.get("author")) and (r.get("commit") or {}).get("oid") == head for r in reviews)
+
+
+def copilot_requested(pr: dict) -> bool:
+    nodes = ((pr.get("reviewRequests") or {}).get("nodes")) or []
+    return any(is_copilot((n or {}).get("requestedReviewer")) for n in nodes)
+
+
+def awaiting_copilot(head: str, reviews: list[dict], requested: bool) -> bool:
+    """Return whether a Copilot review of `head` may still arrive.
+
+    True when Copilot has not reviewed `head` and either has a pending review
+    request or has not reviewed any commit of the pull request.
+    """
+    if copilot_reviewed_head(head, reviews):
+        return False
+    return requested or not any(is_copilot(r.get("author")) for r in reviews)
 
 
 def current_approval(pr_author: str, reviews: list[dict]) -> bool:
@@ -189,12 +210,20 @@ def main() -> int:
         return 2
 
     deadline = time.monotonic() + int(wait)
+    confirmed_idle = False
     try:
         while True:
             pr, reviews = fetch_all(url, token, REVIEWS_QUERY, "reviews", variables)
-            if copilot_reviewed_head(pr.get("headRefOid", ""), reviews) or time.monotonic() >= deadline:
+            head = pr.get("headRefOid", "")
+            if copilot_reviewed_head(head, reviews) or time.monotonic() >= deadline:
                 break
-            print(f"Waiting for Copilot to review {pr.get('headRefOid', '')[:7]}", flush=True)
+            if awaiting_copilot(head, reviews, copilot_requested(pr)):
+                print(f"Waiting for Copilot to review {head[:7]}", flush=True)
+            elif confirmed_idle:
+                break
+            else:
+                confirmed_idle = True
+                print(f"No Copilot review pending for {head[:7]}; checking once more", flush=True)
             time.sleep(min(int(poll), max(1, deadline - time.monotonic())))
         _, threads = fetch_all(url, token, THREADS_QUERY, "reviewThreads", variables)
     except (urllib.error.URLError, RuntimeError, KeyError, TypeError) as exc:
@@ -292,6 +321,21 @@ def _self_test() -> int:
     check("copilot reviewed an older commit", copilot_reviewed_head("def", head), False)
     check("a user reviewed the head", copilot_reviewed_head("abc", [{"author": bob, "commit": {"oid": "abc"}}]), False)
     check("review without a commit", copilot_reviewed_head("abc", [{"author": cop, "commit": None}]), False)
+
+    check("never reviewed, nothing requested", awaiting_copilot("abc", [], False), True)
+    check("older commit reviewed, review requested", awaiting_copilot("def", head, True), True)
+    check("older commit reviewed, nothing requested", awaiting_copilot("def", head, False), False)
+    check("head reviewed, review requested", awaiting_copilot("abc", head, True), False)
+    user_review = [{"author": bob, "commit": {"oid": "abc"}}]
+    check("only a user reviewed, nothing requested", awaiting_copilot("abc", user_review, False), True)
+
+    def requests(*reviewers: dict | None) -> dict:
+        return {"reviewRequests": {"nodes": [{"requestedReviewer": r} for r in reviewers]}}
+
+    check("copilot requested", copilot_requested(requests(bob, cop)), True)
+    check("only a user requested", copilot_requested(requests(bob)), False)
+    check("team request has no login", copilot_requested(requests({"__typename": "Team"})), False)
+    check("no request field", copilot_requested({}), False)
 
     for failure in failures:
         print(f"  {failure}", file=sys.stderr)
