@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`provision_board_access.sh` grants only the device nodes each board family's tests open.** Each family (`imx8mp`, `imx95`, `iq9075`, `orin`, `rk3588`, `rpi5`, `sl1680`) has a list matched by udev subsystem, kernel name or driver. The runner user joins the `edgefirst-ci` group, which gets a read-write ACL entry on each listed node; nodes keep their owner, group and mode, and the user's other groups stay as the image sets them. The rules file is rewritten rather than merged, and the entry is removed from nodes no longer listed. Families without a list report `NO_ALLOWLIST`.
+
 ## [5.6.0] - 2026-12-15
 
 ### Changed

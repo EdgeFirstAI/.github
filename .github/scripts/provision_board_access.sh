@@ -1,21 +1,30 @@
 #!/usr/bin/env bash
-# Give a board's runner user access to the device nodes the board tests use:
-# cameras and media controllers, DMA heaps and udmabuf, GPU, NPU, VPU and DSP
-# nodes. A runner that runs as root is left unchanged.
+# Give a board's runner user access to the device nodes its board family's
+# tests open that its own groups do not already reach. The user's group
+# memberships and every other node are left as the board's image sets them. A
+# runner that runs as root is left unchanged.
 #
 # For each board the script finds the user of the actions.runner.* service and,
 # when that user is not root:
-#   - writes /etc/udev/rules.d/99-edgefirst-runner.rules, which sets group
-#     "video" and mode 0660 on each pipeline node that neither its own group
-#     nor other users can read and write, and re-triggers those nodes;
-#   - adds the user to every group that owns a pipeline node;
-#   - restarts the runner service when its main process or listener lacks one
-#     of the user's groups. Before the restart the runner is drained: its
-#     custom labels are removed so no new job is assigned, the script waits
-#     until GitHub reports it idle on two checks in a row, and the labels are
-#     restored afterwards, also when the script fails. A runner still busy
-#     after the drain timeout is left running and reported as RESTART_PENDING;
-#   - checks, as the runner user, that every pipeline node is readable and
+#   - picks the allowlist of the board family the runner name starts with, a
+#     list of udev match keys, and stops with NO_ALLOWLIST when there is none;
+#   - creates the edgefirst-ci group and adds the user to it;
+#   - writes /etc/udev/rules.d/99-edgefirst-runner.rules from the allowlist,
+#     replacing the file, so that each matching node carries an ACL entry giving
+#     edgefirst-ci read and write access and the udev property EDGEFIRST_CI=1. A
+#     node's owner, group and mode are not changed. A group, owner or mode an
+#     earlier rules file set stays on its nodes until the board reboots;
+#   - re-triggers the subsystems the allowlist names and every node that
+#     carries an edgefirst-ci ACL entry, then removes the entry from every node
+#     the rules no longer match;
+#   - restarts the runner service when its main process or listener holds a
+#     different set of groups from the user's. Before the restart the runner is
+#     drained: its custom labels are removed so no new job is assigned, the
+#     script waits until GitHub reports it idle on two checks in a row, and the
+#     labels are restored afterwards, also when the script fails. A runner still
+#     busy after the drain timeout is left running and reported as
+#     RESTART_PENDING;
+#   - checks, as the runner user, that every allowed node is readable and
 #     writable.
 #
 # Usage:
@@ -52,13 +61,71 @@ while [[ $# -gt 0 ]]; do
 done
 [[ ${#TARGETS[@]} -gt 0 ]] || usage
 
-# Runs on the board with one argument: dry-run, apply or restart. Prints
-# "KEY value" lines that the controller reads, and the rules it writes or
-# would write. It restarts the runner service only in restart mode.
+# Runs on the board with two arguments: dry-run, apply or restart, and the
+# runner name. Prints "KEY value" lines that the controller reads, and the rules
+# it writes or would write. It restarts the runner service only in restart mode.
 read -r -d '' REMOTE_SCRIPT <<'REMOTE' || true
 set -euo pipefail
 MODE="$1"
+RUNNER_NAME="$2"
 RULES_FILE=/etc/udev/rules.d/99-edgefirst-runner.rules
+GROUP=edgefirst-ci
+SETFACL=/usr/bin/setfacl
+
+# Prints the udev match keys of the nodes a board family's tests open, one
+# node class per line.
+allowlist() {
+  case "$1" in
+    imx8mp) cat <<'LIST'
+SUBSYSTEM=="dma_heap", KERNEL=="linux,cma|linux,cma-uncached"
+SUBSYSTEM=="gpu_class", KERNEL=="galcore"
+SUBSYSTEM=="drm", DRIVERS=="galcore"
+SUBSYSTEM=="video4linux", DRIVERS=="vsiv4l2"
+LIST
+      ;;
+    imx95) cat <<'LIST'
+SUBSYSTEM=="dma_heap", KERNEL=="linux,cma|linux,cma-uncached"
+SUBSYSTEM=="misc", KERNEL=="mali0"
+SUBSYSTEM=="drm", KERNEL=="renderD*"
+SUBSYSTEM=="video4linux", DRIVERS=="mxc-jpeg|wave6-vpu"
+LIST
+      ;;
+    iq9075) cat <<'LIST'
+SUBSYSTEM=="dma_heap", KERNEL=="system"
+SUBSYSTEM=="drm", KERNEL=="renderD*"
+SUBSYSTEM=="kgsl", KERNEL=="kgsl-3d0"
+SUBSYSTEM=="video4linux", DRIVERS=="msm_vidc_v4l2"
+SUBSYSTEM=="video4linux|media", DRIVERS=="uvcvideo"
+LIST
+      ;;
+    orin) cat <<'LIST'
+SUBSYSTEM=="drm", KERNEL=="renderD*"
+SUBSYSTEM=="misc", KERNEL=="nvmap"
+SUBSYSTEM=="nvidia-gpu-v2", KERNEL=="ctrl|prof"
+SUBSYSTEM=="nvidia-gpu-v2-power", KERNEL=="power"
+LIST
+      ;;
+    rpi5) cat <<'LIST'
+SUBSYSTEM=="dma_heap", KERNEL=="linux,cma|system"
+SUBSYSTEM=="drm", KERNEL=="renderD*"
+SUBSYSTEM=="video4linux|media", DRIVERS=="rpi-hevc-dec"
+SUBSYSTEM=="video4linux|media", DRIVERS=="rp1-cfe|pispbe|imx708"
+LIST
+      ;;
+    rk3588) cat <<'LIST'
+SUBSYSTEM=="dma_heap", KERNEL=="cma|system"
+SUBSYSTEM=="drm", KERNEL=="renderD*"
+LIST
+      ;;
+    sl1680) cat <<'LIST'
+SUBSYSTEM=="dma_heap", KERNEL=="reserved|system|CMA-CUST-reserved|system_cust"
+SUBSYSTEM=="misc", KERNEL=="berlin-bm|synap"
+SUBSYSTEM=="video4linux", DRIVERS=="synaptics,berlin-vpu"
+LIST
+      ;;
+  esac
+}
+FAMILIES=(imx8mp imx95 iq9075 orin rk3588 rpi5 sl1680)
 
 if [[ "$(id -u)" -eq 0 ]]; then SUDO=(); else SUDO=(sudo -n); fi
 
@@ -90,101 +157,96 @@ if [[ ${#SUDO[@]} -gt 0 ]] && ! sudo -n true 2>/dev/null; then
   exit 0
 fi
 
-# Prints the user's group IDs that the service's main process or its
-# listener does not hold.
+family=""
+for f in "${FAMILIES[@]}"; do
+  [[ "$RUNNER_NAME" == "$f"* ]] && family="$f" && break
+done
+echo "FAMILY ${family:-none}"
+if [[ -z "$family" ]]; then
+  echo "STATUS NO_ALLOWLIST"
+  exit 0
+fi
+if [[ ! -x "$SETFACL" ]]; then
+  echo "STATUS NO_SETFACL"
+  exit 0
+fi
+
+mapfile -t allowed_keys < <(allowlist "$family")
+rules="# Written by provision_board_access.sh for the $family board family."$'\n'
+for k in "${allowed_keys[@]}"; do
+  rules+="$k, ENV{EDGEFIRST_CI}=\"1\", RUN+=\"$SETFACL -m g:$GROUP:rw \$devnode\""$'\n'
+done
+mapfile -t subsystems < <(printf '%s\n' "${allowed_keys[@]}" \
+  | sed -n 's/.*SUBSYSTEM=="\([^"]*\)".*/\1/p' | tr '|' '\n' | sort -u)
+
+# Prints the character devices under /dev.
+device_nodes() {
+  find /dev -xdev -type c 2>/dev/null | sort
+}
+
+# Prints the nodes that carry an ACL entry for the group.
+acl_nodes() {
+  local n
+  while read -r n; do
+    getfacl -p --omit-header "$n" 2>/dev/null | grep -q "^group:$GROUP:" && echo "$n"
+  done < <(device_nodes)
+}
+
+# Prints the user's group IDs that the service's main process or its listener
+# does not hold, and the ones they hold that the user no longer has.
 stale_gids() {
-  local pids=() pid have gid
+  local pids=() pid have want gid
   pid="$(systemctl show -p MainPID --value "$unit")"
   [[ -n "$pid" && "$pid" != "0" ]] && pids+=("$pid")
-  pid="$(pgrep -u "$user" -f Runner.Listener | head -1 || true)"
+  pid="$(pgrep -u "$user" -f '[R]unner.Listener' | head -1 || true)"
   [[ -n "$pid" ]] && pids+=("$pid")
+  want=" $(id -G "$user") "
   for pid in "${pids[@]}"; do
     [[ -r "/proc/$pid/status" ]] || continue
     have=" $(awk '/^Groups:/{$1=""; print}' "/proc/$pid/status") "
-    for gid in $(id -G "$user"); do
+    for gid in $want; do
       [[ "$have" == *" $gid "* ]] || echo "$gid"
+    done
+    for gid in $have; do
+      [[ "$want" == *" $gid "* ]] || echo "$gid"
     done
   done | sort -u | tr '\n' ' '
 }
 
-nodes_access_check() {
-  local fail=0 n
-  for n in "${nodes[@]}"; do
-    if ! as_user test -r "$n" -a -w "$n" 2>/dev/null; then
-      echo "NO_ACCESS $n $(stat -c '%U:%G %a' "$n")"
-      fail=1
-    fi
+# Checks, as the user, that every allowed node is readable and writable. Prints
+# a NO_ACCESS line for each one that is not and returns 1 if any.
+access_check() {
+  local fail=0 line n
+  mapfile -t allowed < <(acl_nodes)
+  echo "ALLOWED ${#allowed[@]}"
+  for n in "${allowed[@]}"; do
+    echo "ALLOWED_NODE $n $(stat -c '%U:%G %a' "$n")"
   done
+  [[ ${#allowed[@]} -gt 0 ]] || return 0
+  while read -r line; do
+    echo "$line"
+    fail=1
+  done < <(as_user bash -c '
+    for n in "$@"; do
+      [[ -r "$n" && -w "$n" ]] || echo "NO_ACCESS $n $(stat -c "%U:%G %a" "$n")"
+    done' _ "${allowed[@]}")
   return "$fail"
 }
 
-patterns=(
-  'video[0-9]*' 'media[0-9]*' 'v4l-subdev[0-9]*'
-  'udmabuf' 'ion'
-  'card[0-9]*' 'renderD[0-9]*' 'galcore' 'kgsl-3d0' 'mali[0-9]*'
-  'nvhost-*' 'nvmap' 'nvgpu*'
-  'mxc_hantro*' 'vsi_*' 'mxc_vpu*' 'amphion*'
-  'neutron[0-9]*' 'ethosu[0-9]*' 'hailo[0-9]*' 'accel[0-9]*' 'vipcore*'
-  'fastrpc-*' 'adsprpc-smd*' 'qseecom'
-)
-
-shopt -s nullglob
-nodes=()
-for p in "${patterns[@]}"; do
-  for n in /dev/$p /dev/dri/$p /dev/accel/$p; do
-    [[ -c "$n" ]] && nodes+=("$n")
-  done
-done
-for n in /dev/dma_heap/*; do
-  [[ -c "$n" ]] && nodes+=("$n")
-done
-mapfile -t nodes < <(printf '%s\n' "${nodes[@]}" | sort -u | sed '/^$/d')
-
-new_rules=()
-for n in "${nodes[@]}"; do
-  grp="$(stat -c %G "$n")"
-  mode=$((8#$(stat -c %a "$n")))
-  (( (mode & 6) == 6 )) && continue
-  (( ((mode >> 3) & 6) == 6 )) && [[ "$grp" != "root" ]] && continue
-  echo "NEEDS_RULE $n $grp $(stat -c %a "$n")"
-  if [[ "$n" == /dev/dma_heap/* ]]; then
-    new_rules+=("SUBSYSTEM==\"dma_heap\", KERNEL==\"${n#/dev/dma_heap/}\", GROUP:=\"video\", MODE:=\"0660\"")
-  else
-    new_rules+=("KERNEL==\"${n##*/}\", GROUP:=\"video\", MODE:=\"0660\"")
-  fi
-done
-
-existing=()
-if [[ -f "$RULES_FILE" ]]; then
-  mapfile -t existing < "$RULES_FILE"
-fi
-rules="$(printf '%s\n' "${existing[@]}" "${new_rules[@]}" | sed '/^$/d' | sort -u)"
-[[ -n "$rules" ]] && rules+=$'\n'
-
-need_groups=(video)
-for n in "${nodes[@]}"; do
-  g="$(stat -c %G "$n")"
-  [[ "$g" != "root" ]] && need_groups+=("$g")
-done
-missing=()
-while read -r g; do
-  [[ -z "$g" ]] && continue
-  getent group "$g" >/dev/null || continue
-  id -nG "$user" | tr ' ' '\n' | grep -qx "$g" || missing+=("$g")
-done < <(printf '%s\n' "${need_groups[@]}" | sort -u)
-echo "NODES ${#nodes[@]}"
-echo "MISSING_GROUPS ${missing[*]:-}"
+echo "SUBSYSTEMS ${subsystems[*]}"
+in_group=0
+id -nG "$user" | tr ' ' '\n' | grep -qx "$GROUP" && in_group=1
 
 if [[ "$MODE" == "restart" ]]; then
   "${SUDO[@]}" systemctl restart "$unit"
   echo "RESTARTED $unit"
   for _ in $(seq 60); do
-    pgrep -u "$user" -f Runner.Listener >/dev/null && break
+    pgrep -u "$user" -f '[R]unner.Listener' >/dev/null && break
     sleep 1
   done
   stale="$(stale_gids)"
   [[ -n "${stale// /}" ]] && echo "STALE_GIDS $stale"
-  if ! nodes_access_check || [[ -n "${stale// /}" ]]; then
+  if ! access_check || [[ -n "${stale// /}" ]]; then
     echo "STATUS INCOMPLETE"
   else
     echo "STATUS OK"
@@ -193,45 +255,51 @@ if [[ "$MODE" == "restart" ]]; then
 fi
 
 if [[ "$MODE" == "dry-run" ]]; then
-  if [[ -n "$rules" ]]; then
-    echo "would write $RULES_FILE:"
-    printf '%s' "$rules"
-  fi
+  echo "would write $RULES_FILE:"
+  printf '%s' "$rules"
+  (( in_group )) || echo "would add $user to $GROUP"
   stale="$(stale_gids)"
   [[ -n "${stale// /}" ]] && echo "STALE_GIDS $stale"
+  access_check || true
   echo "STATUS DRY_RUN"
   exit 0
 fi
 
-if [[ -n "$rules" ]]; then
-  current=""
-  [[ -f "$RULES_FILE" ]] && current="$(cat "$RULES_FILE")"$'\n'
-  if [[ "$current" != "$rules" ]]; then
-    printf '%s' "$rules" | "${SUDO[@]}" tee "$RULES_FILE" >/dev/null
-    echo "WROTE_RULES $RULES_FILE"
+if ! cut -d: -f1 /etc/group | grep -qx -- "$GROUP"; then
+  "${SUDO[@]}" groupadd --system "$GROUP"
+  echo "CREATED_GROUP $GROUP"
+fi
+current=""
+[[ -f "$RULES_FILE" ]] && current="$(cat "$RULES_FILE")"$'\n'
+if [[ "$current" != "$rules" ]]; then
+  printf '%s' "$rules" | "${SUDO[@]}" tee "$RULES_FILE" >/dev/null
+  echo "WROTE_RULES $RULES_FILE"
+  if grep -qE '(GROUP|MODE|OWNER):?=' <<<"$current"; then
+    echo "NOTE nodes the replaced rules gave a group, owner or mode keep it until the board reboots"
   fi
-  "${SUDO[@]}" udevadm control --reload
-  for n in "${nodes[@]}"; do
-    "${SUDO[@]}" udevadm trigger --action=change --name-match="$n" || true
-  done
-  "${SUDO[@]}" udevadm settle || true
+fi
+mapfile -t granted < <(acl_nodes)
+"${SUDO[@]}" udevadm control --reload
+for s in "${subsystems[@]}"; do
+  "${SUDO[@]}" udevadm trigger --action=change --subsystem-match="$s" || true
+done
+for n in "${granted[@]}"; do
+  "${SUDO[@]}" udevadm trigger --action=change "$n" || true
+done
+"${SUDO[@]}" udevadm settle || true
+while read -r n; do
+  udevadm info -q property -n "$n" 2>/dev/null | grep -qx 'EDGEFIRST_CI=1' && continue
+  "${SUDO[@]}" "$SETFACL" -x "g:$GROUP" "$n" && echo "REVOKED_ACL $n"
+done < <(acl_nodes)
+
+if (( ! in_group )); then
+  "${SUDO[@]}" usermod -aG "$GROUP" "$user"
+  echo "ADDED_GROUP $GROUP"
 fi
 
-for g in "${missing[@]}"; do
-  if ! grep -q "^$g:" /etc/group && [[ -f /usr/lib/group ]] && grep -q "^$g:" /usr/lib/group; then
-    grep "^$g:" /usr/lib/group | "${SUDO[@]}" tee -a /etc/group >/dev/null
-    echo "COPIED_GROUP $g /usr/lib/group /etc/group"
-  fi
-  "${SUDO[@]}" usermod -aG "$g" "$user"
-  if id -nG "$user" | tr ' ' '\n' | grep -qx "$g"; then
-    echo "ADDED_GROUP $g"
-  else
-    echo "GROUP_NOT_ADDED $g"
-  fi
-done
 stale="$(stale_gids)"
 [[ -n "${stale// /}" ]] && echo "STALE_GIDS $stale"
-if ! nodes_access_check; then
+if ! access_check; then
   echo "STATUS INCOMPLETE"
 elif [[ -n "${stale// /}" ]]; then
   echo "STATUS RESTART_NEEDED"
@@ -241,7 +309,7 @@ fi
 REMOTE
 
 remote() {
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$1" bash -s -- "$2" <<<"$REMOTE_SCRIPT" 2>&1 || true
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$1" bash -s -- "$2" "$3" <<<"$REMOTE_SCRIPT" 2>&1 || true
 }
 
 status_of() {
@@ -313,13 +381,13 @@ for target in "${TARGETS[@]}"; do
   fi
 
   if [[ "$DRY_RUN" -eq 1 ]]; then mode=dry-run; else mode=apply; fi
-  out="$(remote "$ssh_host" "$mode")"
+  out="$(remote "$ssh_host" "$mode" "$runner_name")"
   sed 's/^/    /' <<<"$out"
   RESULT[$target]="$(status_of "$out")"
 
   if [[ "${RESULT[$target]}" == "RESTART_NEEDED" ]]; then
     if drain_runner "$runner_name"; then
-      out="$(remote "$ssh_host" restart)"
+      out="$(remote "$ssh_host" restart "$runner_name")"
       sed 's/^/    /' <<<"$out"
       RESULT[$target]="$(status_of "$out")"
     else
