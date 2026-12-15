@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.5.0] - 2026-12-15
+
 ### Added
 
 - **`provision_board_access.sh` gives a board's runner user access to its devices.** On a board whose runner does not run as root, it writes `/etc/udev/rules.d/99-edgefirst-runner.rules`, which puts each camera, media, DMA heap, udmabuf, GPU, NPU, VPU or DSP node that neither its group nor other users can open into the `video` group with mode `0660`. It adds the runner user to every group that owns one of those nodes and checks every node as the runner user. When the runner service lacks one of the user's groups, the runner is drained and restarted: its custom labels are removed so no new job is assigned, the script waits until it is idle, and the labels are restored afterwards, also when the script fails. `--dry-run` reports what it would change. `provision_runner.sh` runs it after registering a board.
@@ -662,6 +664,7 @@ Everything here is exercised by a real release: `EdgeFirstAI/ara2-rs` v0.18.0 wa
   precedence over `ci:hardware`. PyPI publish requires the reusable release
   job to succeed.
 
+[5.5.0]: https://github.com/EdgeFirstAI/.github/compare/v5.4.0...v5.5.0
 [5.4.0]: https://github.com/EdgeFirstAI/.github/compare/v5.3.0...v5.4.0
 [5.3.0]: https://github.com/EdgeFirstAI/.github/compare/v5.2.0...v5.3.0
 [5.2.0]: https://github.com/EdgeFirstAI/.github/compare/v5.1.1...v5.2.0
