@@ -14,10 +14,10 @@ Thread resolution is not checked here; the ruleset's conversation-resolution
 rule enforces it.
 
 With WAIT_SECONDS above zero, it first polls every POLL_SECONDS (default 30)
-while Copilot has not reviewed the head commit and either has a pending review
-request or has not reviewed the pull request at all, for at most WAIT_SECONDS,
-then checks as above. When the first poll finds no review pending it polls once
-more before checking.
+while Copilot has a pending review request, or has reviewed neither the head
+commit nor any other commit of the pull request, for at most WAIT_SECONDS,
+then checks as above. When the first poll finds no review pending and the head
+commit unreviewed it polls once more before checking.
 
 Environment: GH_TOKEN (contents: read, pull-requests: read), GITHUB_REPOSITORY (owner/name),
 PR_NUMBER, and optionally WAIT_SECONDS, POLL_SECONDS, GITHUB_GRAPHQL_URL and
@@ -103,14 +103,16 @@ def copilot_requested(pr: dict) -> bool:
 
 
 def awaiting_copilot(head: str, reviews: list[dict], requested: bool) -> bool:
-    """Return whether a Copilot review of `head` may still arrive.
+    """Return whether a Copilot review may still arrive.
 
-    True when Copilot has not reviewed `head` and either has a pending review
-    request or has not reviewed any commit of the pull request.
+    True when Copilot has a pending review request, or has reviewed neither
+    `head` nor any other commit of the pull request.
     """
+    if requested:
+        return True
     if copilot_reviewed_head(head, reviews):
         return False
-    return requested or not any(is_copilot(r.get("author")) for r in reviews)
+    return not any(is_copilot(r.get("author")) for r in reviews)
 
 
 def current_approval(pr_author: str, reviews: list[dict]) -> bool:
@@ -215,11 +217,11 @@ def main() -> int:
         while True:
             pr, reviews = fetch_all(url, token, REVIEWS_QUERY, "reviews", variables)
             head = pr.get("headRefOid", "")
-            if copilot_reviewed_head(head, reviews) or time.monotonic() >= deadline:
+            if time.monotonic() >= deadline:
                 break
             if awaiting_copilot(head, reviews, copilot_requested(pr)):
                 print(f"Waiting for Copilot to review {head[:7]}", flush=True)
-            elif confirmed_idle:
+            elif confirmed_idle or copilot_reviewed_head(head, reviews):
                 break
             else:
                 confirmed_idle = True
@@ -325,7 +327,8 @@ def _self_test() -> int:
     check("never reviewed, nothing requested", awaiting_copilot("abc", [], False), True)
     check("older commit reviewed, review requested", awaiting_copilot("def", head, True), True)
     check("older commit reviewed, nothing requested", awaiting_copilot("def", head, False), False)
-    check("head reviewed, review requested", awaiting_copilot("abc", head, True), False)
+    check("head reviewed, review requested again", awaiting_copilot("abc", head, True), True)
+    check("head reviewed, nothing requested", awaiting_copilot("abc", head, False), False)
     user_review = [{"author": bob, "commit": {"oid": "abc"}}]
     check("only a user reviewed, nothing requested", awaiting_copilot("abc", user_review, False), True)
 
