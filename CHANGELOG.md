@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.6.0] - 2026-12-15
+
 ### Changed
 
 - **Copilot reviews a PR once, when it leaves draft.** The `main` and `protect-review` rulesets no longer ask for a Copilot review on every push, and `rulesets/main.json` now states it. Ask for another with `gh pr edit <number> --add-reviewer @copilot`.
@@ -670,6 +672,7 @@ Everything here is exercised by a real release: `EdgeFirstAI/ara2-rs` v0.18.0 wa
   precedence over `ci:hardware`. PyPI publish requires the reusable release
   job to succeed.
 
+[5.6.0]: https://github.com/EdgeFirstAI/.github/compare/v5.5.0...v5.6.0
 [5.5.0]: https://github.com/EdgeFirstAI/.github/compare/v5.4.0...v5.5.0
 [5.4.0]: https://github.com/EdgeFirstAI/.github/compare/v5.3.0...v5.4.0
 [5.3.0]: https://github.com/EdgeFirstAI/.github/compare/v5.2.0...v5.3.0
