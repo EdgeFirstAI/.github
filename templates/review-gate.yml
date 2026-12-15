@@ -10,11 +10,11 @@ name: Review gate
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled, review_requested]
   pull_request_review:
     types: [submitted, dismissed]
   pull_request_review_comment:
-    types: [created, deleted]
+    types: [deleted]
   merge_group:
 
 permissions: {}
