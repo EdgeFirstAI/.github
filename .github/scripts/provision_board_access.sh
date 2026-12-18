@@ -6,8 +6,10 @@
 #
 # For each board the script finds the user of the actions.runner.* service and,
 # when that user is not root:
-#   - picks the allowlist of the board family the runner name starts with, a
-#     list of udev match keys, and stops with NO_ALLOWLIST when there is none;
+#   - picks the allowlist of the board family that is one of the runner's
+#     GitHub labels, or that the runner name equals or starts with followed by
+#     a hyphen, a list of udev match keys, and stops with NO_ALLOWLIST when
+#     there is none;
 #   - creates the edgefirst-ci group and adds the user to it;
 #   - writes /etc/udev/rules.d/99-edgefirst-runner.rules from the allowlist,
 #     replacing the file, so that each matching node carries an ACL entry giving
@@ -68,13 +70,14 @@ while [[ $# -gt 0 ]]; do
 done
 [[ ${#TARGETS[@]} -gt 0 ]] || usage
 
-# Runs on the board with two arguments: dry-run, apply or restart, and the
-# runner name. Prints "KEY value" lines that the controller reads, and the rules
+# Runs on the board with three arguments: dry-run, apply or restart, the
+# runner name, and its GitHub labels, comma-separated. Prints "KEY value" lines that the controller reads, and the rules
 # it writes or would write. It restarts the runner service only in restart mode.
 read -r -d '' REMOTE_SCRIPT <<'REMOTE' || true
 set -euo pipefail
 MODE="$1"
 RUNNER_NAME="$2"
+RUNNER_LABELS=",${3:-},"
 RULES_FILE=/etc/udev/rules.d/99-edgefirst-runner.rules
 GROUP=edgefirst-ci
 SETFACL=/usr/bin/setfacl
@@ -168,7 +171,7 @@ fi
 
 family=""
 for f in "${FAMILIES[@]}"; do
-  if [[ "$RUNNER_NAME" == "$f" || "$RUNNER_NAME" == "$f"-* ]]; then
+  if [[ "$RUNNER_LABELS" == *",$f,"* || "$RUNNER_NAME" == "$f" || "$RUNNER_NAME" == "$f"-* ]]; then
     family="$f"
     break
   fi
@@ -386,7 +389,14 @@ fi
 REMOTE
 
 remote() {
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$1" bash -s -- "$2" "$3" <<<"$REMOTE_SCRIPT" 2>&1 || true
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$1" bash -s -- "$2" "$3" "$4" <<<"$REMOTE_SCRIPT" 2>&1 || true
+}
+
+# Prints the runner's labels, comma-separated, or nothing when GitHub does not
+# list it.
+runner_labels() {
+  gh api "orgs/${ORG}/actions/runners" --paginate \
+    --jq ".runners[] | select(.name==\"$1\") | [.labels[].name] | join(\",\")" 2>/dev/null | head -1
 }
 
 status_of() {
@@ -458,13 +468,15 @@ for target in "${TARGETS[@]}"; do
   fi
 
   if [[ "$DRY_RUN" -eq 1 ]]; then mode=dry-run; else mode=apply; fi
-  out="$(remote "$ssh_host" "$mode" "$runner_name")"
+  labels="$(runner_labels "$runner_name")"
+  echo "    labels: ${labels:-<not listed>}"
+  out="$(remote "$ssh_host" "$mode" "$runner_name" "$labels")"
   sed 's/^/    /' <<<"$out"
   RESULT[$target]="$(status_of "$out")"
 
   if [[ "${RESULT[$target]}" == "RESTART_NEEDED" ]]; then
     if drain_runner "$runner_name"; then
-      out="$(remote "$ssh_host" restart "$runner_name")"
+      out="$(remote "$ssh_host" restart "$runner_name" "$labels")"
       sed 's/^/    /' <<<"$out"
       RESULT[$target]="$(status_of "$out")"
     else
