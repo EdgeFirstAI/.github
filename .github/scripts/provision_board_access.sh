@@ -11,12 +11,17 @@
 #   - creates the edgefirst-ci group and adds the user to it;
 #   - writes /etc/udev/rules.d/99-edgefirst-runner.rules from the allowlist,
 #     replacing the file, so that each matching node carries an ACL entry giving
-#     edgefirst-ci read and write access and the udev property EDGEFIRST_CI=1. A
-#     node's owner, group and mode are not changed. A group, owner or mode an
-#     earlier rules file set stays on its nodes until the board reboots;
+#     edgefirst-ci read and write access and the udev property EDGEFIRST_CI=1,
+#     which the rules clear on every other node. The entry is added by
+#     /etc/udev/edgefirst-ci-grant, which first sets every other ACL entry to
+#     its effective permissions, so the recalculated mask widens no one else's
+#     access. A node's owner, group and mode are not changed;
+#   - when the replaced rules set a group, owner or mode, reports REBOOT_NEEDED
+#     until the board reboots, since those stay on their nodes until then;
 #   - re-triggers the subsystems the allowlist names and every node that
-#     carries an edgefirst-ci ACL entry, then removes the entry from every node
-#     the rules no longer match;
+#     carries an edgefirst-ci ACL entry, then removes the entry, without
+#     recalculating the mask, from every node the rules no longer match. A
+#     failed trigger or settle reports INCOMPLETE and revokes nothing;
 #   - restarts the runner service when its main process or listener holds a
 #     different set of groups from the user's. Before the restart the runner is
 #     drained: its custom labels are removed so no new job is assigned, the
@@ -24,8 +29,10 @@
 #     labels are restored afterwards, also when the script fails. A runner still
 #     busy after the drain timeout is left running and reported as
 #     RESTART_PENDING;
-#   - checks, as the runner user, that every allowed node is readable and
-#     writable.
+#   - checks, as the runner user, that every node the rules match is readable
+#     and writable, and reports INCOMPLETE when the rules match none;
+#   - prints the user's groups, so memberships an earlier provisioner added can
+#     be compared with the image's defaults.
 #
 # Usage:
 #   provision_board_access.sh [--dry-run] [--org ORG] [--drain-timeout SECONDS]
@@ -71,6 +78,8 @@ RUNNER_NAME="$2"
 RULES_FILE=/etc/udev/rules.d/99-edgefirst-runner.rules
 GROUP=edgefirst-ci
 SETFACL=/usr/bin/setfacl
+GRANT=/etc/udev/edgefirst-ci-grant
+REBOOT_MARKER=/run/edgefirst-ci-reboot-needed
 
 # Prints the udev match keys of the nodes a board family's tests open, one
 # node class per line.
@@ -113,7 +122,7 @@ SUBSYSTEM=="video4linux|media", DRIVERS=="rp1-cfe|pispbe|imx708"
 LIST
       ;;
     rk3588) cat <<'LIST'
-SUBSYSTEM=="dma_heap", KERNEL=="cma|system"
+SUBSYSTEM=="dma_heap", KERNEL=="cma|cma-uncached|system"
 SUBSYSTEM=="drm", KERNEL=="renderD*"
 LIST
       ;;
@@ -159,7 +168,10 @@ fi
 
 family=""
 for f in "${FAMILIES[@]}"; do
-  [[ "$RUNNER_NAME" == "$f"* ]] && family="$f" && break
+  if [[ "$RUNNER_NAME" == "$f" || "$RUNNER_NAME" == "$f"-* ]]; then
+    family="$f"
+    break
+  fi
 done
 echo "FAMILY ${family:-none}"
 if [[ -z "$family" ]]; then
@@ -173,9 +185,22 @@ fi
 
 mapfile -t allowed_keys < <(allowlist "$family")
 rules="# Written by provision_board_access.sh for the $family board family."$'\n'
+rules+='ENV{EDGEFIRST_CI}=""'$'\n'
 for k in "${allowed_keys[@]}"; do
-  rules+="$k, ENV{EDGEFIRST_CI}=\"1\", RUN+=\"$SETFACL -m g:$GROUP:rw \$devnode\""$'\n'
+  rules+="$k, ENV{EDGEFIRST_CI}=\"1\", RUN+=\"$GRANT \$devnode\""$'\n'
 done
+
+# Adds the group's read-write ACL entry to the node given as its argument,
+# after setting every other entry to its effective permissions.
+grant="#!/bin/sh
+# Written by provision_board_access.sh.
+set -eu
+keep=\$(getfacl -p --omit-header -e \"\$1\" | awk '
+  /#effective:/ && \$1 !~ /^group:$GROUP:/ {
+    split(\$1, e, \":\"); n = split(\$NF, f, \":\"); print e[1] \":\" e[2] \":\" f[n]
+  }' | paste -sd, -)
+exec $SETFACL -m \"\${keep:+\$keep,}g:$GROUP:rw\" \"\$1\"
+"
 mapfile -t subsystems < <(printf '%s\n' "${allowed_keys[@]}" \
   | sed -n 's/.*SUBSYSTEM=="\([^"]*\)".*/\1/p' | tr '|' '\n' | sort -u)
 
@@ -213,27 +238,50 @@ stale_gids() {
   done | sort -u | tr '\n' ' '
 }
 
-# Checks, as the user, that every allowed node is readable and writable. Prints
-# a NO_ACCESS line for each one that is not and returns 1 if any.
+# Prints the nodes udev marks with EDGEFIRST_CI=1.
+allowed_nodes() {
+  udevadm info --export-db 2>/dev/null | awk '
+    /^$/ { node = "" }
+    /^N: / { node = "/dev/" substr($0, 4) }
+    /^E: EDGEFIRST_CI=1$/ && node != "" { print node }' | sort -u
+}
+
+# Checks, as the user, that every node the rules match is readable and
+# writable. Prints a NO_ACCESS line for each one that is not and returns 1 if
+# any, if the check cannot run as the user, or, with "require", if the rules
+# match no node.
 access_check() {
-  local fail=0 line n
-  mapfile -t allowed < <(acl_nodes)
+  local fail=0 line n out rc=0
+  mapfile -t allowed < <(allowed_nodes)
   echo "ALLOWED ${#allowed[@]}"
   for n in "${allowed[@]}"; do
     echo "ALLOWED_NODE $n $(stat -c '%U:%G %a' "$n")"
   done
-  [[ ${#allowed[@]} -gt 0 ]] || return 0
-  while read -r line; do
-    echo "$line"
-    fail=1
-  done < <(as_user bash -c '
+  if [[ ${#allowed[@]} -eq 0 ]]; then
+    if [[ "${1:-}" == "require" ]]; then
+      echo "NO_ALLOWED_NODES"
+      return 1
+    fi
+    return 0
+  fi
+  out="$(as_user bash -c '
     for n in "$@"; do
       [[ -r "$n" && -w "$n" ]] || echo "NO_ACCESS $n $(stat -c "%U:%G %a" "$n")"
-    done' _ "${allowed[@]}")
+    done' _ "${allowed[@]}")" || rc=$?
+  if (( rc != 0 )); then
+    echo "AS_USER_FAILED $rc"
+    return 1
+  fi
+  while read -r line; do
+    [[ -n "$line" ]] || continue
+    echo "$line"
+    fail=1
+  done <<<"$out"
   return "$fail"
 }
 
 echo "SUBSYSTEMS ${subsystems[*]}"
+echo "GROUPS $(id -nG "$user")"
 in_group=0
 id -nG "$user" | tr ' ' '\n' | grep -qx "$GROUP" && in_group=1
 
@@ -246,8 +294,10 @@ if [[ "$MODE" == "restart" ]]; then
   done
   stale="$(stale_gids)"
   [[ -n "${stale// /}" ]] && echo "STALE_GIDS $stale"
-  if ! access_check || [[ -n "${stale// /}" ]]; then
+  if ! access_check require || [[ -n "${stale// /}" ]]; then
     echo "STATUS INCOMPLETE"
+  elif [[ -e "$REBOOT_MARKER" ]]; then
+    echo "STATUS REBOOT_NEEDED"
   else
     echo "STATUS OK"
   fi
@@ -257,6 +307,8 @@ fi
 if [[ "$MODE" == "dry-run" ]]; then
   echo "would write $RULES_FILE:"
   printf '%s' "$rules"
+  echo "would write $GRANT:"
+  printf '%s' "$grant"
   (( in_group )) || echo "would add $user to $GROUP"
   stale="$(stale_gids)"
   [[ -n "${stale// /}" ]] && echo "STALE_GIDS $stale"
@@ -269,27 +321,50 @@ if ! cut -d: -f1 /etc/group | grep -qx -- "$GROUP"; then
   "${SUDO[@]}" groupadd --system "$GROUP"
   echo "CREATED_GROUP $GROUP"
 fi
+current_grant=""
+[[ -f "$GRANT" ]] && current_grant="$(cat "$GRANT")"$'\n'
+if [[ "$current_grant" != "$grant" ]]; then
+  printf '%s' "$grant" | "${SUDO[@]}" tee "$GRANT" >/dev/null
+  "${SUDO[@]}" chmod 0755 "$GRANT"
+  echo "WROTE_GRANT $GRANT"
+fi
 current=""
 [[ -f "$RULES_FILE" ]] && current="$(cat "$RULES_FILE")"$'\n'
 if [[ "$current" != "$rules" ]]; then
   printf '%s' "$rules" | "${SUDO[@]}" tee "$RULES_FILE" >/dev/null
   echo "WROTE_RULES $RULES_FILE"
   if grep -qE '(GROUP|MODE|OWNER):?=' <<<"$current"; then
+    "${SUDO[@]}" touch "$REBOOT_MARKER"
     echo "NOTE nodes the replaced rules gave a group, owner or mode keep it until the board reboots"
   fi
 fi
 mapfile -t granted < <(acl_nodes)
 "${SUDO[@]}" udevadm control --reload
+trigger_failed=0
 for s in "${subsystems[@]}"; do
-  "${SUDO[@]}" udevadm trigger --action=change --subsystem-match="$s" || true
+  if ! "${SUDO[@]}" udevadm trigger --action=change --subsystem-match="$s"; then
+    echo "TRIGGER_FAILED subsystem $s"
+    trigger_failed=1
+  fi
 done
 for n in "${granted[@]}"; do
-  "${SUDO[@]}" udevadm trigger --action=change "$n" || true
+  [[ -e "$n" ]] || continue
+  if ! "${SUDO[@]}" udevadm trigger --action=change "$n"; then
+    echo "TRIGGER_FAILED node $n"
+    trigger_failed=1
+  fi
 done
-"${SUDO[@]}" udevadm settle || true
+if ! "${SUDO[@]}" udevadm settle; then
+  echo "SETTLE_FAILED"
+  trigger_failed=1
+fi
+if (( trigger_failed )); then
+  echo "STATUS INCOMPLETE"
+  exit 0
+fi
 while read -r n; do
   udevadm info -q property -n "$n" 2>/dev/null | grep -qx 'EDGEFIRST_CI=1' && continue
-  "${SUDO[@]}" "$SETFACL" -x "g:$GROUP" "$n" && echo "REVOKED_ACL $n"
+  "${SUDO[@]}" "$SETFACL" -n -x "g:$GROUP" "$n" && echo "REVOKED_ACL $n"
 done < <(acl_nodes)
 
 if (( ! in_group )); then
@@ -299,10 +374,12 @@ fi
 
 stale="$(stale_gids)"
 [[ -n "${stale// /}" ]] && echo "STALE_GIDS $stale"
-if ! access_check; then
+if ! access_check require; then
   echo "STATUS INCOMPLETE"
 elif [[ -n "${stale// /}" ]]; then
   echo "STATUS RESTART_NEEDED"
+elif [[ -e "$REBOOT_MARKER" ]]; then
+  echo "STATUS REBOOT_NEEDED"
 else
   echo "STATUS OK"
 fi
