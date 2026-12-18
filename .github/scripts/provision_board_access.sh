@@ -6,10 +6,12 @@
 #
 # For each board the script finds the user of the actions.runner.* service and,
 # when that user is not root:
-#   - picks the allowlist of the board family that is one of the runner's
-#     GitHub labels, or that the runner name equals or starts with followed by
-#     a hyphen, a list of udev match keys, and stops with NO_ALLOWLIST when
-#     there is none;
+#   - picks the allowlist of the runner's board family, a list of udev match
+#     keys. The family is the one family label among the runner's GitHub
+#     labels, else the family the runner name equals or starts with followed
+#     by a hyphen. It stops with FAMILY_CONFLICT when the labels name more
+#     than one family or a different one from the name, and with NO_ALLOWLIST
+#     when the family has no list;
 #   - creates the edgefirst-ci group and adds the user to it;
 #   - writes /etc/udev/rules.d/99-edgefirst-runner.rules from the allowlist,
 #     replacing the file, so that each matching node carries an ACL entry giving
@@ -170,12 +172,22 @@ if [[ ${#SUDO[@]} -gt 0 ]] && ! sudo -n true 2>/dev/null; then
 fi
 
 family=""
+name_family=""
+label_families=()
 for f in "${FAMILIES[@]}"; do
-  if [[ "$RUNNER_LABELS" == *",$f,"* || "$RUNNER_NAME" == "$f" || "$RUNNER_NAME" == "$f"-* ]]; then
-    family="$f"
-    break
+  [[ "$RUNNER_LABELS" == *",$f,"* ]] && label_families+=("$f")
+  if [[ -z "$name_family" && ( "$RUNNER_NAME" == "$f" || "$RUNNER_NAME" == "$f"-* ) ]]; then
+    name_family="$f"
   fi
 done
+if [[ ${#label_families[@]} -gt 1 ]] \
+  || [[ ${#label_families[@]} -eq 1 && -n "$name_family" && "${label_families[0]}" != "$name_family" ]]; then
+  echo "FAMILY_LABELS ${label_families[*]}"
+  echo "FAMILY_FROM_NAME ${name_family:-none}"
+  echo "STATUS FAMILY_CONFLICT"
+  exit 0
+fi
+family="${label_families[0]:-$name_family}"
 echo "FAMILY ${family:-none}"
 if [[ -z "$family" ]]; then
   echo "STATUS NO_ALLOWLIST"
@@ -388,8 +400,20 @@ else
 fi
 REMOTE
 
+# Runs the remote script on host $1 with the rest as its arguments. ssh hands
+# the board's shell one command string, so each argument must match
+# SAFE_ARG and is quoted as well.
+SAFE_ARG='^[A-Za-z0-9._,+=-]*$'
 remote() {
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$1" bash -s -- "$2" "$3" "$4" <<<"$REMOTE_SCRIPT" 2>&1 || true
+  local host="$1" arg
+  shift
+  for arg in "$@"; do
+    if [[ ! "$arg" =~ $SAFE_ARG ]]; then
+      echo "STATUS UNSAFE_ARGUMENT"
+      return 0
+    fi
+  done
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "bash -s -- $(printf '%q ' "$@")" <<<"$REMOTE_SCRIPT" 2>&1 || true
 }
 
 # Prints the runner's labels, comma-separated, or nothing when GitHub does not
