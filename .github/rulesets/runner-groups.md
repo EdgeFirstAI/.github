@@ -39,8 +39,45 @@ python3 .github/scripts/apply_runners.py             # apply
 **Register with no custom labels.** Do not pass `--labels` to `config.sh` — let the agent assert only its defaults (`self-hosted` plus OS and architecture). A label set there is reasserted by the agent on every reconnect, which fights any label applied afterwards through the API over casing or content. Every custom label is applied through the API instead, once, at provisioning time:
 
 - **A board** gets its labels *derived* from its own registered name — family, identity and equipment, per the label convention below — by [`provision_runner.sh`](../scripts/provision_runner.sh). Group membership is set in the same step via `config.sh --runnergroup boards`. Nothing about a board's identity is stored in this repository: if a board is reflashed or re-registered, re-running its provisioning step reconstructs its labels from its name, the same way every time. The SSH host used to reach a board and the name it registers under are not required to match — see the script's usage comment.
-- **A board whose runner does not run as root** needs access to the device nodes its tests open: cameras and media controllers, DMA heaps and udmabuf, GPU, NPU, VPU and DSP nodes. [`provision_board_access.sh`](../scripts/provision_board_access.sh) gives it that access, and `provision_runner.sh` runs it after registering a board. It installs `/etc/udev/rules.d/99-edgefirst-runner.rules`, which puts each node that neither its group nor other users can open into the `video` group with mode `0660`, adds the runner user to every group that owns a node, and checks every node as the runner user. When the runner service lacks one of the user's groups it is drained before the restart: its custom labels are removed so no new job is assigned, and they are restored once it has restarted or the drain has timed out. Run it on its own, with `--dry-run` first, for a board that is already registered or after a reflash.
+- **A board whose runner does not run as root** needs access to the device nodes its tests open. [`provision_board_access.sh`](../scripts/provision_board_access.sh) gives it that access, and `provision_runner.sh` runs it after registering a board. It grants the nodes listed for the board's family under "Device access" below and nothing else, taking the family from the one family label among the runner's GitHub labels, or from its name when it equals the family or starts with it followed by a hyphen, and reporting `FAMILY_CONFLICT` when the labels name more than one family or a different one from the name: the runner user joins the `edgefirst-ci` group, `/etc/udev/rules.d/99-edgefirst-runner.rules` is rewritten to give that group a read-write ACL entry on each listed node, and the entry is removed from every node the rules no longer match. Before adding the entry, `/etc/udev/edgefirst-ci-grant` sets every other ACL entry on the node to its effective permissions, so the recalculated mask gives no other user or group more access than it had; removing the entry leaves the mask as it is. The user's other group memberships, and every node's owner, group and mode, stay as the board's image sets them. A group or mode an earlier version of the rules file set on a node stays until the board reboots, because udev applies only the permissions a rule sets, so the script reports `REBOOT_NEEDED` until then. A failed `udevadm trigger` or `settle` reports `INCOMPLETE` and removes no entry. It then checks, as the runner user, that every node the rules match opens, and reports `INCOMPLETE` when they match none. It prints the user's groups as `GROUPS`: groups an earlier version of the script added stay until removed by hand, so compare them with the image's defaults after upgrading from it. When the runner service holds different groups from the user's it is drained before the restart: its custom labels are removed so no new job is assigned, and they are restored once it has restarted or the drain has timed out. Run it on its own, with `--dry-run` first, for a board that is already registered, after a reflash, or after changing a family's list.
 - **A non-board runner** (a build box, a CUDA host, the Yocto builder) has labels that don't follow a derivable naming pattern, so they're applied by hand with a single `gh api` call when the machine is set up, the same as a board's used to be applied from `runners.json`. This is a one-time step, not an ongoing declarative spec: these machines are stable and don't drift the way a board that gets reflashed does.
+
+## Device access
+
+Each family's list names the nodes the board tests open, matched by udev subsystem, kernel name or driver rather than by node number, which changes between boots and boards. A node every user can already open is not listed. A listed node the user's default groups already reach gets the ACL entry too, so access does not depend on the image's group defaults. A family without a list is reported as `NO_ALLOWLIST` and left unchanged; trace its tests before adding one.
+
+| Family | Match | Nodes | Opened by |
+| --- | --- | --- | --- |
+| `imx8mp` | `dma_heap` `linux,cma`, `linux,cma-uncached` | DMA heaps | DMA-backed tensors and images |
+| | `gpu_class` `galcore` | `/dev/galcore` | GPU and NPU driver, through EGL and GL |
+| | `drm` bound to `galcore` | `card0`, `renderD128` | EGL display and render node |
+| | `video4linux` bound to `vsiv4l2` | Hantro decoder and encoder | video decode and encode |
+| `imx95` | `dma_heap` `linux,cma`, `linux,cma-uncached` | DMA heaps | DMA-backed tensors and images |
+| | `misc` `mali0` | `/dev/mali0` | GPU driver, through EGL and GL |
+| | `drm` `renderD*` | render node | EGL |
+| | `video4linux` bound to `mxc-jpeg`, `wave6-vpu` | JPEG and video decoders and encoders | JPEG and video decode and encode |
+| `iq9075` | `dma_heap` `system` | system heap | DMA-backed tensors and images |
+| | `drm` `renderD*` | render node | EGL |
+| | `kgsl` `kgsl-3d0` | Adreno GPU | GPU driver, through EGL and GL |
+| | `video4linux` bound to `msm_vidc_v4l2` | video decoder and encoder | video decode and encode |
+| | `video4linux`, `media` bound to `uvcvideo` | USB camera | camera capture |
+| `orin` | `drm` `renderD*` | render nodes | EGL |
+| | `misc` `nvmap` | `/dev/nvmap` | GPU memory, through EGL and CUDA |
+| | `nvidia-gpu-v2` `ctrl`, `prof` | `/dev/nvgpu/igpu0/ctrl`, `prof` | GPU driver, through EGL and CUDA |
+| | `nvidia-gpu-v2-power` `power` | `/dev/nvgpu/igpu0/power` | GPU driver, through EGL and CUDA |
+| `rpi5` | `dma_heap` `linux,cma`, `system` | DMA heaps | DMA-backed tensors and images |
+| | `drm` `renderD*` | render node | EGL |
+| | `video4linux`, `media` bound to `rpi-hevc-dec` | HEVC decoder | video decode |
+| | `video4linux`, `media` bound to `rp1-cfe`, `pispbe`, `imx708` | CSI-2 receiver, ISP back end, camera sensor | libcamera capture |
+| `rk3588` | `dma_heap` `cma`, `cma-uncached`, `system` | DMA heaps | DMA-backed tensors and images |
+| | `drm` `renderD*` | render nodes, the RKNPU's included | EGL, and the RKNN runtime |
+| `sl1680` | `dma_heap` `reserved`, `system`, `CMA-CUST-reserved`, `system_cust` | DMA heaps | DMA-backed tensors and images, and buffers the VPU reads in place |
+| | `misc` `berlin-bm`, `synap` | VPU buffer manager, NPU | VPU buffer registration, and the SyNAP runtime |
+| | `video4linux` bound to `synaptics,berlin-vpu` | H.264 decoder and encoder | video decode and encode |
+
+Nodes the tests reach without a grant, because every user can open them: the IQ-9075's `/dev/fastrpc-cdsp`, which the QNN runtime opens read-only; the Orin's `/dev/host1x-fence` and `/dev/nvidia-modeset`; the Raspberry Pi 5's `/dev/dma_heap/vidbuf_cached`; the RK3588's `/dev/mali0`; the SL1680's PowerVR render node.
+
+Nodes no list grants: secure and TrustZone nodes such as the IQ-9075's `qseecom` and its secure DMA heaps; the IQ-9075's camera request manager and sync nodes; the i.MX 8M Plus Hantro control nodes, which only the root VPU daemon opens; GPIO, I2C, SPI, serial, input, sound and KVM nodes.
 
 ## Label convention
 
