@@ -217,7 +217,9 @@ def component_key(component: dict) -> str:
 # Proprietary licences are never accepted organisation-wide (SPS-01 Category
 # C, approval required). A repository that genuinely needs one records the
 # approval of each package here, where its reviewers see it. An approval
-# covers the package at any version, for the licence it names.
+# covers the package at any version, for the licence it names. For a package
+# whose SBOM entry carries no licence at all, the approval's `license` is the
+# licence the check applies, and it must be a proprietary one.
 APPROVALS_FILE = ".github/license-approvals.json"
 APPROVAL_FIELDS = ("license", "approved-by", "date", "justification")
 
@@ -448,6 +450,39 @@ def _same_expression(a: str, b: str) -> bool:
     return " ".join(a.split()).lower() == " ".join(b.split()).lower()
 
 
+def approved_undeclared_license(
+    component: dict,
+    approvals: Optional[Dict[str, dict]] = None,
+) -> Optional[str]:
+    """The licence this repository's approval of the package records, for a
+    component whose SBOM entry carries no licence entry at all. None when the
+    component carries any licence entry, readable or not, when no approval
+    names the package, or when the approval's licence is not a proprietary
+    one."""
+    if component.get("licenses"):
+        return None
+    approval = (approvals or {}).get(package_key(component.get("name") or ""))
+    if not approval:
+        return None
+    if evaluate_expression(approval["license"])[0] != RANK_PROPRIETARY:
+        return None
+    return approval["license"]
+
+
+def applied_licenses(
+    component: dict,
+    approvals: Optional[Dict[str, dict]] = None,
+) -> List[str]:
+    """The licence entries the check decides on: the ones the component
+    declares, or for a component declaring none the licence of its approval
+    (approved_undeclared_license)."""
+    licenses = licenses_from_component(component)
+    if licenses:
+        return licenses
+    approved = approved_undeclared_license(component, approvals)
+    return [approved] if approved else []
+
+
 def evaluate_component(
     component: dict,
     rust: bool,
@@ -457,7 +492,8 @@ def evaluate_component(
     """Return (status, license, detail) status in {ok, warn, fail}."""
     key = component_key(component)
     name = (component.get("name") or "").lower()
-    licenses = licenses_from_component(component)
+    undeclared = not licenses_from_component(component)
+    licenses = applied_licenses(component, approvals)
     if not licenses:
         return "fail", "UNKNOWN", f"{key}: missing license metadata"
 
@@ -491,8 +527,9 @@ def evaluate_component(
                 f"{key}: approved as {approval['license']}, but the SBOM "
                 f"declares {best_expression}"
             )
+        declared = "no declared license, " if undeclared else ""
         return "warn", best_license, (
-            f"{key}: proprietary {best_license} approved by "
+            f"{key}: {declared}proprietary {best_license} approved by "
             f"{approval['approved-by']} on {approval['date']}; NOTICE must name it"
         )
     if best_rank == RANK_REVIEW:
@@ -741,6 +778,7 @@ _APPROVAL = {
     "date": "2026-11-03",
     "justification": "i.MX 95 runtime; no open alternative",
 }
+_UNDECLARED_APPROVAL = dict(_APPROVAL, license="LicenseRef-Proprietary")
 _NXP_DECLARED = [_declared("NXP Proprietary")]
 _NXP_ID = [{"license": {"id": "LA_OPT_NXP_SW"}}]
 
@@ -775,6 +813,29 @@ APPROVAL_CASES = [
     # An approval never rescues a licence outside the proprietary rank.
     ("vendor-sdk", "1.0.0", [{"license": {"id": "GPL-3.0"}}],
      {"vendor-sdk": dict(_APPROVAL, license="GPL-3.0")}, "fail"),
+    # A package that declares no licence takes the licence of its approval.
+    ("vendor-sdk", "1.0.0", None, {"vendor-sdk": _UNDECLARED_APPROVAL}, "warn"),
+    ("vendor-sdk", "2.3.1", [], {"vendor-sdk": _UNDECLARED_APPROVAL}, "warn"),
+    ("Vendor_SDK", "1.0.0", None, {"vendor-sdk": _UNDECLARED_APPROVAL}, "warn"),
+    ("vendor-sdk", "1.0.0", None, {"vendor-sdk": _APPROVAL}, "warn"),
+    # Without an approval of that package it is missing licence metadata.
+    ("vendor-sdk", "1.0.0", None, {}, "fail"),
+    ("other-sdk", "1.0.0", None, {"vendor-sdk": _UNDECLARED_APPROVAL}, "fail"),
+    ("vendor-sdk-extras", "1.0.0", None, {"vendor-sdk": _UNDECLARED_APPROVAL}, "fail"),
+    # The approval supplies a proprietary licence and no other kind.
+    ("vendor-sdk", "1.0.0", None, {"vendor-sdk": dict(_APPROVAL, license="MIT")}, "fail"),
+    ("vendor-sdk", "1.0.0", None, {"vendor-sdk": dict(_APPROVAL, license="GPL-3.0")}, "fail"),
+    ("vendor-sdk", "1.0.0", None,
+     {"vendor-sdk": dict(_APPROVAL, license="MIT OR LicenseRef-Proprietary")}, "fail"),
+    ("vendor-sdk", "1.0.0", None, {"vendor-sdk": dict(_APPROVAL, license="Vendor EULA")}, "fail"),
+    # A licence entry the check cannot read is not an absent one: detection
+    # resolves it, never the approval.
+    ("vendor-sdk", "1.0.0", [_declared("Vendor terms\n\nAll rights reserved.")],
+     {"vendor-sdk": _UNDECLARED_APPROVAL}, "fail"),
+    ("vendor-sdk", "1.0.0", [_CLASSIFIER], {"vendor-sdk": _UNDECLARED_APPROVAL}, "fail"),
+    # A declared licence is the one judged; the approval must name it.
+    ("vendor-sdk", "1.0.0", _NXP_DECLARED, {"vendor-sdk": _UNDECLARED_APPROVAL}, "fail"),
+    ("vendor-sdk", "1.0.0", [{"license": {"id": "MIT"}}], {"vendor-sdk": _UNDECLARED_APPROVAL}, "ok"),
 ]
 
 # (expression, linkage property, rust project, expected status)
@@ -884,7 +945,9 @@ def run_self_test() -> int:
                 f"{status} [{license_id}] {detail}"
             )
     for name, version, licenses, approvals, expected in APPROVAL_CASES:
-        component = {"name": name, "version": version, "licenses": licenses}
+        component = {"name": name, "version": version}
+        if licenses is not None:
+            component["licenses"] = licenses
         status, license_id, detail = evaluate_component(
             component, False, set(DEFAULT_DYNAMIC),
             parse_approvals(approvals, "self-test"),

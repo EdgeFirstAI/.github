@@ -23,12 +23,15 @@ import sys
 from typing import Dict, List, Optional, Tuple
 
 from check_license_policy import (
+    APPROVALS_FILE,
     FIRST_PARTY_PROPERTY,
     LINKAGE_PROPERTY,
     is_first_party,
     RANK_PROPRIETARY,
+    applied_licenses,
     evaluate_expression,
-    licenses_from_component,
+    load_approvals,
+    parse_approvals,
 )
 
 HEADING = "Third-Party Components"
@@ -46,10 +49,14 @@ NAME_COLUMN = 40
 BUNDLED = "  bundles "
 
 
-def judged_licence(component: dict) -> Tuple[str, Optional[int]]:
+def judged_licence(
+    component: dict,
+    approvals: Optional[Dict[str, dict]] = None,
+) -> Tuple[str, Optional[int]]:
     """The licence entry the check decides on, the best-ranked of the
-    component's alternatives, and its rank."""
-    entries = licenses_from_component(component)
+    component's alternatives, and its rank. A component that declares no
+    licence takes the one its approval in `approvals` records."""
+    entries = applied_licenses(component, approvals)
     if not entries:
         return "UNKNOWN", None
     best = min(entries, key=lambda entry: evaluate_expression(entry)[0])
@@ -70,7 +77,11 @@ def notice_header(existing: Optional[str], project: str, year: int) -> str:
     return "\n".join(kept).rstrip() + "\n"
 
 
-def _component_rows(components: List[dict], indent: str) -> Dict[str, List[dict]]:
+def _component_rows(
+    components: List[dict],
+    indent: str,
+    approvals: Optional[Dict[str, dict]] = None,
+) -> Dict[str, List[dict]]:
     """Each component's row, in name order, with the components it bundles.
 
     Components whose rows match, such as two versions under one licence,
@@ -82,12 +93,12 @@ def _component_rows(components: List[dict], indent: str) -> Dict[str, List[dict]
         if is_first_party(component):
             # The repository's own package is not a third-party component; the
             # libraries it bundles are, listed where it would have been.
-            for row, children in _component_rows(component.get("components") or [], indent).items():
+            for row, children in _component_rows(component.get("components") or [], indent, approvals).items():
                 rows.setdefault(row, []).extend(children)
             continue
         if not name:
             continue
-        licence, rank = judged_licence(component)
+        licence, rank = judged_licence(component, approvals)
         linkage = {p.get("value") for p in component.get("properties") or []
                    if p.get("name") == LINKAGE_PROPERTY}
         note = ""
@@ -100,16 +111,26 @@ def _component_rows(components: List[dict], indent: str) -> Dict[str, List[dict]
     return rows
 
 
-def _component_lines(components: List[dict], indent: str) -> List[str]:
+def _component_lines(
+    components: List[dict],
+    indent: str,
+    approvals: Optional[Dict[str, dict]] = None,
+) -> List[str]:
     lines: List[str] = []
-    for row, children in _component_rows(components, indent).items():
+    for row, children in _component_rows(components, indent, approvals).items():
         lines.append(row)
-        lines.extend(_component_lines(children, indent + BUNDLED))
+        lines.extend(_component_lines(children, indent + BUNDLED, approvals))
     return lines
 
 
-def render_notice(sbom: dict, existing: Optional[str], year: int) -> str:
-    """NOTICE text: the repository's header, then every SBOM component."""
+def render_notice(
+    sbom: dict,
+    existing: Optional[str],
+    year: int,
+    approvals: Optional[Dict[str, dict]] = None,
+) -> str:
+    """NOTICE text: the repository's header, then every SBOM component.
+    `approvals` are the repository's proprietary component approvals."""
     project = ((sbom.get("metadata") or {}).get("component") or {}).get("name") or "This project"
     section = "\n".join([
         HEADING,
@@ -117,7 +138,7 @@ def render_notice(sbom: dict, existing: Optional[str], year: int) -> str:
         "",
         INTRO,
         "",
-        *_component_lines(sbom.get("components") or [], "    "),
+        *_component_lines(sbom.get("components") or [], "    ", approvals),
         "",
         CLOSING,
     ])
@@ -194,6 +215,23 @@ def run_self_test() -> int:
         ("names the project without a NOTICE", fresh.startswith("probe-app\nCopyright (c) 2031 Au-Zone Technologies Inc.\n")),
         ("names every component without a NOTICE", notice_gaps(sbom, fresh) == []),
     ]
+    undeclared = {"components": [
+        {"name": "vendor-sdk", "version": "1.0.0"},
+        {"name": "other-sdk", "version": "1.0.0"},
+    ]}
+    approvals = parse_approvals({"vendor-sdk": {
+        "license": "LicenseRef-Proprietary", "approved-by": "Approver Name",
+        "date": "2026-11-03", "justification": "probe"}}, "self-test")
+    rows = {line.split()[0]: line for line in render_notice(undeclared, None, 2026, approvals).splitlines()
+            if line.startswith("    ")}
+    checks += [
+        ("lists an undeclared component under its approved licence",
+         rows["vendor-sdk"].split()[1] == "LicenseRef-Proprietary" and "approved in" in rows["vendor-sdk"]),
+        ("lists an undeclared component without an approval as UNKNOWN",
+         rows["other-sdk"].split()[1:] == ["UNKNOWN"]),
+        ("lists an undeclared component as UNKNOWN without approvals",
+         "UNKNOWN" in render_notice(undeclared, None, 2026).split("vendor-sdk")[1].splitlines()[0]),
+    ]
     for label, ok in checks:
         if not ok:
             failures.append(f"  {label}")
@@ -213,6 +251,8 @@ def main() -> int:
     parser.add_argument("--notice", default=os.environ.get("NOTICE_FILE", "NOTICE"),
                         help="NOTICE whose header is kept (default: NOTICE)")
     parser.add_argument("--output", help="Where to write; default: rewrite --notice")
+    parser.add_argument("--approvals", default=os.environ.get("LICENSE_APPROVALS_FILE"),
+                        help=f"Proprietary component approvals (default: {APPROVALS_FILE} if present)")
     args = parser.parse_args()
     if args.self_test:
         return run_self_test()
@@ -224,7 +264,7 @@ def main() -> int:
     if os.path.isfile(args.notice):
         with open(args.notice, encoding="utf-8") as handle:
             existing = handle.read()
-    notice = render_notice(sbom, existing, datetime.date.today().year)
+    notice = render_notice(sbom, existing, datetime.date.today().year, load_approvals(args.approvals))
     output = args.output or args.notice
     with open(output, "w", encoding="utf-8") as handle:
         handle.write(notice)
