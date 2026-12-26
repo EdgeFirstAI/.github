@@ -134,6 +134,7 @@ def normalize_license(raw: str) -> str:
         "3-Clause BSD License": "BSD-3-Clause",
         "BSD 3-Clause": "BSD-3-Clause",
         "BSD 3-Clause License": "BSD-3-Clause",
+        "BSD-3": "BSD-3-Clause",
         "BSD 2-Clause License": "BSD-2-Clause",
     }
     return aliases.get(text, text)
@@ -744,6 +745,20 @@ def _declared(text: str) -> dict:
 
 
 _CLASSIFIER = {"license": {"name": "License :: OSI Approved :: Apache Software License"}}
+_CLASSIFIER_BSD = {"license": {"name": "License :: OSI Approved :: BSD License"}}
+
+# A licence file as cyclonedx-py --gather-license-texts embeds it.
+_SOURCE_TREE_LICENCE_FILE = {"license": {
+    "name": "declared license file: LICENSE",
+    "text": {
+        "contentType": "text/plain",
+        "encoding": "base64",
+        "content": base64.b64encode(
+            b"Redistribution and use in source and binary forms...\n\n"
+            b"third_party/tool/test/LICENSE\n-----\nGNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n"
+        ).decode("ascii"),
+    },
+}}
 
 # Whole components, for what the expression cases cannot reach: which licence
 # entries are read.
@@ -755,9 +770,20 @@ COMPONENT_CASES = [
     # pandas declares this.
     ("probe", "0.0.0", [_declared("BSD 3-Clause License")], "ok"),
     ("probe", "0.0.0", [_declared("BSD 2-Clause License")], "ok"),
+    # torch up to 2.4 declares this, next to an ambiguous classifier and a licence
+    # file holding the texts of everything in its source tree.
+    ("probe", "0.0.0", [_declared("BSD-3")], "ok"),
+    ("probe", "0.0.0", [_CLASSIFIER_BSD, _SOURCE_TREE_LICENCE_FILE, _declared("BSD-3")], "ok"),
+    # A licence file is not read by the check: without a declaration it can
+    # classify, the component stays a gap for detection to resolve.
+    ("probe", "0.0.0", [_CLASSIFIER_BSD, _SOURCE_TREE_LICENCE_FILE, _declared("BSD-like")], "fail"),
+    ("probe", "0.0.0", [_declared("BSD-4")], "fail"),
+    ("probe", "0.0.0", [_declared("bsd-3")], "fail"),
     ("probe", "0.0.0", [_CLASSIFIER, _declared("Apache 2.0")], "ok"),
     # Declared text is classified like any identifier, never trusted.
     ("probe", "0.0.0", [_declared("GPL-3.0")], "fail"),
+    ("probe", "0.0.0", [_declared("GPL-3.0-only")], "fail"),
+    ("probe", "0.0.0", [_CLASSIFIER_BSD, _SOURCE_TREE_LICENCE_FILE, _declared("GPL-3.0-only")], "fail"),
     ("probe", "0.0.0", [_declared("BSD")], "fail"),
     # A whole licence pasted into the field is not an identifier, title line
     # included: the text can carry further terms after it, as pandas' carries
@@ -770,6 +796,9 @@ COMPONENT_CASES = [
     # What detect_licenses.py adds from a component's licence texts.
     ("probe", "0.0.0", [_CLASSIFIER, {"expression": "Apache-2.0"}], "ok"),
     ("probe", "0.0.0", [_declared("BSD"), {"expression": "BSD-3-Clause AND Python-2.0"}], "ok"),
+    # Detection replaces an unreadable declaration with what the licence texts
+    # hold, so a GPL text found there decides.
+    ("probe", "0.0.0", [{"expression": "BSD-3-Clause AND GPL-3.0-only"}], "fail"),
 ]
 
 _APPROVAL = {
