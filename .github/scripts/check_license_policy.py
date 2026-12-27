@@ -104,6 +104,11 @@ LINKAGE_PROPERTY = "au-zone:linkage"
 # list do not apply to them. A library one of them bundles is still checked.
 FIRST_PARTY_PROPERTY = "au-zone:first-party"
 
+# CycloneDX property scancode_packages_to_cyclonedx.py sets to "true" on a
+# package the source scan found. approved_undeclared_license does not apply
+# to such a component.
+SOURCE_SCAN_PROPERTY = "au-zone:source-scan"
+
 
 def _split_csv(value: str) -> Set[str]:
     return {item.strip() for item in value.split(",") if item.strip()}
@@ -457,10 +462,15 @@ def approved_undeclared_license(
 ) -> Optional[str]:
     """The licence this repository's approval of the package records, for a
     component whose SBOM entry carries no licence entry at all. None when the
-    component carries any licence entry, readable or not, when no approval
-    names the package, or when the approval's licence is not a proprietary
-    one."""
+    component carries any licence entry, readable or not, when the source scan
+    found it (SOURCE_SCAN_PROPERTY), when no approval names the package, or
+    when the approval's licence is not a proprietary one."""
     if component.get("licenses"):
+        return None
+    if any(
+        prop.get("name") == SOURCE_SCAN_PROPERTY
+        for prop in component.get("properties") or []
+    ):
         return None
     approval = (approvals or {}).get(package_key(component.get("name") or ""))
     if not approval:
@@ -973,6 +983,19 @@ def run_self_test() -> int:
                 f"  {name}@{version} {licenses!r}: expected {expected}, got "
                 f"{status} [{license_id}] {detail}"
             )
+    source_scanned = {
+        "name": "vendor-sdk", "version": "1.0.0",
+        "properties": [{"name": SOURCE_SCAN_PROPERTY, "value": "true"}],
+    }
+    status, license_id, detail = evaluate_component(
+        source_scanned, False, set(DEFAULT_DYNAMIC),
+        parse_approvals({"vendor-sdk": _UNDECLARED_APPROVAL}, "self-test"),
+    )
+    if status != "fail":
+        failures.append(
+            "  source-scan component without a licence entry: expected fail, "
+            f"got {status} [{license_id}] {detail}"
+        )
     for name, version, licenses, approvals, expected in APPROVAL_CASES:
         component = {"name": name, "version": version}
         if licenses is not None:
@@ -1131,7 +1154,7 @@ def run_self_test() -> int:
         return 1
     total = (
         len(COMPONENT_CASES) + len(APPROVAL_CASES) + len(INVALID_APPROVALS)
-        + len(SELF_TEST_CASES) + 1
+        + len(SELF_TEST_CASES) + 2
         + len(blocked_casings) + len(review_casings) + len(BUNDLED_CASES)
         + len(FIRST_PARTY_CASES) + len(FIRST_PARTY_ROOT_CASES)
     )
