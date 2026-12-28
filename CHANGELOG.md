@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A repository can approve a proprietary package that declares no licence.** A package whose metadata declares no licence and ships no licence text has no licence entry in the SBOM, so it failed the licence check as "missing license metadata" and no record in `.github/license-approvals.json` was read for it. `check_license_policy.py` now applies the `license` of the repository's approval of that package when the SBOM component carries no licence entry at all and the approval names a proprietary licence, such as `LicenseRef-Proprietary`. The component then passes with a warning that says it declares no licence, and `generate_notice.py` lists it under the approved licence as proprietary. A component with no licence and no approval of its own name still fails, as does one whose approval names a licence that is not proprietary and one whose licence entry the check cannot read. A package that only the source scan of Full mode found also still fails: `scancode_packages_to_cyclonedx.py` marks those components `au-zone:source-scan`, and since licence texts are read for the dependency scan's components only, the absence of a licence entry on one of them does not show that it ships no licence text. `generate_notice.py` takes `--approvals` and `LICENSE_APPROVALS_FILE` as the check does.
+
 ### Changed
 
 - **`provision_board_access.sh` grants only the device nodes each board family's tests open.** Each family (`imx8mp`, `imx95`, `iq9075`, `orin`, `rk3588`, `rpi5`, `sl1680`) has a list matched by udev subsystem, kernel name or driver. The runner user joins the `edgefirst-ci` group, which gets a read-write ACL entry on each listed node; nodes keep their owner, group and mode, and the user's other groups stay as the image sets them. The rules file is rewritten rather than merged, and the entry is removed from nodes no longer listed, without widening any other entry's effective permissions. Families without a list report `NO_ALLOWLIST`. Applying over rules that set a group, owner or mode reports `REBOOT_NEEDED` until the board reboots, and a failed udev trigger, a failed access check as the runner user, or rules that match no node report `INCOMPLETE`.
+
+### Fixed
+
+- **`BSD-3` is read as `BSD-3-Clause`** when a package declares it. torch releases up to 2.4 declare `License: BSD-3`, which the check did not classify, so the package was resolved from its `LICENSE` file instead. That file concatenates the licence of every directory in the PyTorch source tree, including GPL-3.0 and LGPL texts for test and packaging-tool directories that are not built into the wheel, and the check failed with `blocked license GPL-3.0-only`. A declared `GPL-3.0-only` is still blocked, and a package whose declaration the check cannot classify is still resolved from its licence texts, where a GPL text still fails.
 
 ## [5.6.0] - 2026-12-15
 

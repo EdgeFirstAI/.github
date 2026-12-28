@@ -441,6 +441,11 @@ def run_self_test() -> int:
     failures: List[str] = []
     classifier = {"license": {"name": "License :: OSI Approved :: BSD License"}}
     declared_bsd = {"license": {"name": "declared license of 'x'", "text": {"content": "BSD"}}}
+    declared_bsd3 = {"license": {"name": "declared license of 'x'", "text": {"content": "BSD-3"}}}
+    declared_other = {"license": {"name": "declared license of 'x'", "text": {"content": "Custom"}}}
+    licence_file = {"license": {"name": "declared license file: LICENSE", "text": {
+        "encoding": "base64",
+        "content": base64.b64encode(b"GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n").decode()}}}
     cases = [
         ({"licenses": []}, True),
         ({}, True),
@@ -448,6 +453,12 @@ def run_self_test() -> int:
         ({"licenses": [classifier, declared_bsd]}, True),
         ({"licenses": [{"license": {"id": "MIT"}}]}, False),
         ({"licenses": [classifier, {"license": {"id": "Apache-2.0"}}]}, False),
+        # A declaration that names one licence is read, so the licence files
+        # shipped beside it are not scanned.
+        ({"licenses": [classifier, licence_file, declared_bsd3]}, False),
+        # With a declaration the policy cannot classify, they are.
+        ({"licenses": [classifier, licence_file, declared_bsd]}, True),
+        ({"licenses": [classifier, licence_file, declared_other]}, True),
         # A known but rejected licence is a decision, not a gap to fill.
         ({"licenses": [{"license": {"id": "GPL-3.0"}}]}, False),
         ({"licenses": [{"license": {"name": "NXP Proprietary"}}]}, False),

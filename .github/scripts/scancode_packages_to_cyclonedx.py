@@ -14,6 +14,8 @@ import json
 import sys
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
+from check_license_policy import SOURCE_SCAN_PROPERTY
+
 HASH_ALGS = {
     "md5": "MD5",
     "sha1": "SHA-1",
@@ -57,6 +59,7 @@ def component_from_package(package: Mapping[str, Any]) -> Optional[Dict[str, Any
         "name": name,
         "version": version,
         "scope": "required",
+        "properties": [{"name": SOURCE_SCAN_PROPERTY, "value": "true"}],
     }
     if purl:
         component["bom-ref"] = purl
@@ -182,6 +185,7 @@ def _self_test() -> None:
     assert component["description"] == "Serde"
     assert component["hashes"] == [{"alg": "SHA-256", "content": "ab" * 32}]
     assert component["licenses"] == [{"expression": "MIT OR Apache-2.0"}]
+    assert component["properties"] == [{"name": SOURCE_SCAN_PROPERTY, "value": "true"}]
     assert component["externalReferences"] == [
         {"type": "website", "url": "https://serde.rs"},
         {"type": "vcs", "url": "https://github.com/serde-rs/serde"},
