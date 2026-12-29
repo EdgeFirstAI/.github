@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.7.0] - 2026-12-28
+
 ### Added
 
 - **A repository can approve a proprietary package that declares no licence.** A package whose metadata declares no licence and ships no licence text has no licence entry in the SBOM, so it failed the licence check as "missing license metadata" and no record in `.github/license-approvals.json` was read for it. `check_license_policy.py` now applies the `license` of the repository's approval of that package when the SBOM component carries no licence entry at all and the approval names a proprietary licence, such as `LicenseRef-Proprietary`. The component then passes with a warning that says it declares no licence, and `generate_notice.py` lists it under the approved licence as proprietary. A component with no licence and no approval of its own name still fails, as does one whose approval names a licence that is not proprietary and one whose licence entry the check cannot read. A package that only the source scan of Full mode found also still fails: `scancode_packages_to_cyclonedx.py` marks those components `au-zone:source-scan`, and since licence texts are read for the dependency scan's components only, the absence of a licence entry on one of them does not show that it ships no licence text. `generate_notice.py` takes `--approvals` and `LICENSE_APPROVALS_FILE` as the check does.
@@ -684,6 +686,7 @@ Everything here is exercised by a real release: `EdgeFirstAI/ara2-rs` v0.18.0 wa
   precedence over `ci:hardware`. PyPI publish requires the reusable release
   job to succeed.
 
+[5.7.0]: https://github.com/EdgeFirstAI/.github/compare/v5.6.0...v5.7.0
 [5.6.0]: https://github.com/EdgeFirstAI/.github/compare/v5.5.0...v5.6.0
 [5.5.0]: https://github.com/EdgeFirstAI/.github/compare/v5.4.0...v5.5.0
 [5.4.0]: https://github.com/EdgeFirstAI/.github/compare/v5.3.0...v5.4.0
