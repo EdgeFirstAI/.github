@@ -16,6 +16,9 @@
 #                         one the package or application runs on (default:
 #                         uv's choice, or python3)
 #   MANIFEST_FILES        unused except documentation
+#   SBOM_ALL_FEATURES     true | false: scan the Rust dependency graph with
+#                         every Cargo feature on (default: false, the default
+#                         features)
 #   SBOM_MODE             dependency | full (default: dependency)
 #   OUTPUT_DIR            default: sbom
 #   NOTICE_FILE           default: NOTICE
@@ -42,12 +45,21 @@ SBOM_MODE="${SBOM_MODE:-dependency}"
 OUTPUT_DIR="${OUTPUT_DIR:-sbom}"
 NOTICE_FILE="${NOTICE_FILE:-NOTICE}"
 NOTICE_CHECK="${NOTICE_CHECK:-fail}"
+SBOM_ALL_FEATURES="${SBOM_ALL_FEATURES:-false}"
 SCRIPT_DIR="${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 
 case "$NOTICE_CHECK" in
   fail|warn) ;;
   *)
     echo "error: NOTICE_CHECK must be fail or warn, not '${NOTICE_CHECK}'" >&2
+    exit 1
+    ;;
+esac
+
+case "$SBOM_ALL_FEATURES" in
+  true|false) ;;
+  *)
+    echo "error: SBOM_ALL_FEATURES must be true or false, not '${SBOM_ALL_FEATURES}'" >&2
     exit 1
     ;;
 esac
@@ -198,6 +210,11 @@ generate_dependency_sbom() {
     #
     # Both default to empty, which reproduces the previous behaviour exactly.
     #
+    # A graph is also resolved per feature set, so a dependency behind a
+    # feature that is off by default is missing unless SBOM_ALL_FEATURES is
+    # true. Nothing is compiled, so features that cannot build together can
+    # still be scanned together.
+    #
     # Every scan is written under a run-unique --override-filename. cargo-cyclonedx
     # drops one file per package beside its manifest, and a --target run drops
     # another per package per target; they are build residue, usually gitignored,
@@ -211,8 +228,13 @@ generate_dependency_sbom() {
     # workspace and TMPDIR. Only those files are removed afterwards, so a
     # caller's own residue is left exactly as it was found.
     scan_prefix="ef-sbom-scan-$$-${RANDOM}"
+    local feature_args=()
+    if [[ "$SBOM_ALL_FEATURES" == true ]]; then
+      feature_args=(--all-features)
+    fi
     cyclonedx_scan() {
-      cargo cyclonedx --format json --override-filename "$scan_prefix" "$@"
+      cargo cyclonedx --format json --override-filename "$scan_prefix" \
+        ${feature_args[@]+"${feature_args[@]}"} "$@"
     }
     cyclonedx_scan --all
     for manifest in ${SBOM_EXTRA_MANIFESTS:-}; do

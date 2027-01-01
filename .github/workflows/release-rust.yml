@@ -44,6 +44,13 @@ on:
       sbom-extra-manifests:
         type: string
         default: ""
+      sbom-all-features:
+        description: >-
+          Scan the dependency graph with every Cargo feature on, for a
+          repository whose releases build features that are off by default.
+          Pass the same value to rust-quick and rust-full.
+        type: boolean
+        default: false
       sbom-source-dirs:
         description: >-
           Directories the release SBOM's source scan covers. Empty scans src,
@@ -388,6 +395,7 @@ jobs:
       timeout-minutes: ${{ inputs.timeout-minutes }}
       targets: ${{ inputs.sbom-targets }}
       extra-manifests: ${{ inputs.sbom-extra-manifests }}
+      all-features: ${{ inputs.sbom-all-features }}
       source-dirs: ${{ inputs.sbom-source-dirs || 'src tests crates' }}
       python-requirements: ${{ inputs.sbom-python-requirements }}
       python-version: ${{ inputs.sbom-python-version }}

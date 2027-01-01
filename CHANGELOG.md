@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The SBOM can cover dependencies behind Cargo features that are off by default.** `generate_sbom.sh` resolved the dependency graph with default features only, so a repository whose releases turn on more features shipped components its SBOM, licence check and generated NOTICE did not list. `all-features: true` on `sbom.yml` and the `sbom-tools` action, and `sbom-all-features: true` on `rust-quick.yml`, `rust-full.yml` and `release-rust.yml`, scan with every feature on. Nothing is compiled, so features that cannot build together can be scanned together. It is off by default, so no existing caller changes.
+
 ## [5.7.0] - 2026-12-28
 
 ### Added
