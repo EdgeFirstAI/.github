@@ -50,6 +50,14 @@ inputs:
       so omitting them understates what the SBOM describes.
     required: false
     default: ''
+  all-features:
+    description: >-
+      true scans the Rust dependency graph with every Cargo feature on. A graph
+      is per feature set, so the default misses the dependencies of features
+      that are off by default. Nothing is compiled, so features that cannot
+      build together are fine.
+    required: false
+    default: 'false'
   python-requirements:
     description: >-
       Space-separated requirements files for a Python application without a
@@ -126,6 +134,7 @@ runs:
         NOTICE_CHECK: ${{ inputs.notice-check }}
         SBOM_TARGETS: ${{ inputs.targets }}
         SBOM_EXTRA_MANIFESTS: ${{ inputs.extra-manifests }}
+        SBOM_ALL_FEATURES: ${{ inputs.all-features }}
         PYTHON_REQUIREMENTS: ${{ inputs.python-requirements }}
         PYTHON_VERSION: ${{ inputs.python-version }}
         SCRIPT_DIR: ${{ github.action_path }}/../../scripts

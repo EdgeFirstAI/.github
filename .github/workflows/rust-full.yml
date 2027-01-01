@@ -158,6 +158,13 @@ on:
           2.35.
         type: string
         default: ""
+      sbom-all-features:
+        description: >-
+          Scan the dependency graph with every Cargo feature on, for a
+          repository whose releases build features that are off by default.
+          Pass the same value to rust-quick and release-rust.
+        type: boolean
+        default: false
     secrets:
       SONAR_TOKEN:
         required: false
@@ -1010,6 +1017,7 @@ jobs:
       mode: full
       project-name: ${{ inputs.project-name }}
       timeout-minutes: 20
+      all-features: ${{ inputs.sbom-all-features }}
       notice-check: warn
 
   nightly-extra:

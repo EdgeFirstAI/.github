@@ -48,6 +48,10 @@ on:
         description: Space-separated Cargo.toml paths outside the workspace
         type: string
         default: ''
+      all-features:
+        description: Scan the Rust dependency graph with every Cargo feature on, for a repository whose releases build features that are off by default
+        type: boolean
+        default: false
       python-requirements:
         description: Space-separated requirements files an application's image installs; they are the Python inventory even when the repository has a pyproject.toml
         type: string
@@ -192,6 +196,7 @@ jobs:
           source-dirs: ${{ inputs.source-dirs }}
           targets: ${{ inputs.targets }}
           extra-manifests: ${{ inputs.extra-manifests }}
+          all-features: ${{ inputs.all-features }}
           python-requirements: ${{ inputs.python-requirements }}
           python-version: ${{ inputs.python-version }}
           upload-name: ${{ inputs.upload-name }}

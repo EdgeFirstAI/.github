@@ -51,6 +51,13 @@ on:
         description: Name for the dependency SBOM
         type: string
         default: ${{ github.event.repository.name }}
+      sbom-all-features:
+        description: >-
+          Scan the dependency graph with every Cargo feature on, for a
+          repository whose releases build features that are off by default.
+          Pass the same value to rust-full and release-rust.
+        type: boolean
+        default: false
       cache-key:
         type: string
         default: quick-x86_64
@@ -339,4 +346,5 @@ jobs:
           mode: dependency
           project-name: ${{ inputs.project-name }}
           upload-name: sbom-dependency
+          all-features: ${{ inputs.sbom-all-features }}
           notice-check: warn
