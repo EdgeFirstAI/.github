@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.8.0] - 2027-01-01
+
 ### Added
 
 - **The SBOM can cover dependencies behind Cargo features that are off by default.** `generate_sbom.sh` resolved the dependency graph with default features only, so a repository whose releases turn on more features shipped components its SBOM, licence check and generated NOTICE did not list. `all-features: true` on `sbom.yml` and the `sbom-tools` action, and `sbom-all-features: true` on `rust-quick.yml`, `rust-full.yml` and `release-rust.yml`, scan with every feature on. Nothing is compiled, so features that cannot build together can be scanned together. It is off by default, so no existing caller changes.
@@ -690,6 +692,7 @@ Everything here is exercised by a real release: `EdgeFirstAI/ara2-rs` v0.18.0 wa
   precedence over `ci:hardware`. PyPI publish requires the reusable release
   job to succeed.
 
+[5.8.0]: https://github.com/EdgeFirstAI/.github/compare/v5.7.0...v5.8.0
 [5.7.0]: https://github.com/EdgeFirstAI/.github/compare/v5.6.0...v5.7.0
 [5.6.0]: https://github.com/EdgeFirstAI/.github/compare/v5.5.0...v5.6.0
 [5.5.0]: https://github.com/EdgeFirstAI/.github/compare/v5.4.0...v5.5.0
